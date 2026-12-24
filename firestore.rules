@@ -1,0 +1,116 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() &&
+        userId is string &&
+        userId.size() > 0 &&
+        userId.size() <= 128 &&
+        request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function isValidDateString(s) {
+      return s is string && (s.size() == 0 || s.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'));
+    }
+
+    function isValidRelapseEntry(entry) {
+      return entry is map &&
+        entry.keys().hasAll(['date', 'timestamp', 'note', 'previousStreak']) &&
+        entry.keys().hasOnly(['date', 'timestamp', 'note', 'previousStreak']) &&
+        entry.date is string && entry.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        entry.timestamp is int && entry.timestamp >= 0 &&
+        entry.note is string && entry.note.size() <= 500 &&
+        entry.previousStreak is int && entry.previousStreak >= 0 && entry.previousStreak <= 50000;
+    }
+
+    function isValidUserProgress(data) {
+      return data.keys().hasAll([
+          'cleanDates',
+          'relapseDates',
+          'relapseHistory',
+          'currentStreak',
+          'longestStreak',
+          'goalDays',
+          'dailyIntention',
+          'intentionDate',
+          'urgeTimestamps',
+          'urgesOvercomeCount',
+          'unlockedBadges',
+          'trustedContactName',
+          'trustedContactPhone',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'cleanDates',
+          'relapseDates',
+          'streakResetAt',
+          'relapseHistory',
+          'currentStreak',
+          'longestStreak',
+          'goalDays',
+          'dailyIntention',
+          'intentionDate',
+          'urgeTimestamps',
+          'urgesOvercomeCount',
+          'unlockedBadges',
+          'trustedContactName',
+          'trustedContactPhone',
+          'bedtimeReminderTime',
+          'updatedAt'
+        ]) &&
+        data.cleanDates is list &&
+        data.cleanDates.size() <= 5000 &&
+        (data.cleanDates.size() == 0 || data.cleanDates[0] is string) &&
+        data.relapseDates is list &&
+        data.relapseDates.size() <= 2000 &&
+        (data.relapseDates.size() == 0 || data.relapseDates[0] is string) &&
+        (!('streakResetAt' in data) || data.streakResetAt == null || (data.streakResetAt is int && data.streakResetAt >= 0)) &&
+        data.relapseHistory is list &&
+        data.relapseHistory.size() <= 500 &&
+        (data.relapseHistory.size() == 0 || (
+          isValidRelapseEntry(data.relapseHistory[0]) &&
+          isValidRelapseEntry(data.relapseHistory[data.relapseHistory.size() - 1])
+        )) &&
+        data.currentStreak is int && data.currentStreak >= 0 && data.currentStreak <= 50000 &&
+        data.longestStreak is int && data.longestStreak >= 0 && data.longestStreak <= 50000 &&
+        data.goalDays is int && data.goalDays >= 1 && data.goalDays <= 3650 &&
+        data.dailyIntention is string && data.dailyIntention.size() <= 500 &&
+        isValidDateString(data.intentionDate) &&
+        data.urgeTimestamps is list &&
+        data.urgeTimestamps.size() <= 10000 &&
+        (data.urgeTimestamps.size() == 0 || data.urgeTimestamps[0] is int) &&
+        data.urgesOvercomeCount is int && data.urgesOvercomeCount >= 0 && data.urgesOvercomeCount <= 100000 &&
+        data.unlockedBadges is map && data.unlockedBadges.size() <= 50 &&
+        data.trustedContactName is string && data.trustedContactName.size() <= 100 &&
+        data.trustedContactPhone is string && data.trustedContactPhone.size() <= 40 &&
+        (!('bedtimeReminderTime' in data) || data.bedtimeReminderTime == null || (
+          data.bedtimeReminderTime is string &&
+          data.bedtimeReminderTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+        )) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidUserProgress(incoming());
+      allow update: if isOwner(userId) && isValidUserProgress(incoming());
+      allow delete: if isOwner(userId);
+    }
+  }
+}

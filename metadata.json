@@ -1,0 +1,6 @@
+{
+  "name": "NoFap Tracker",
+  "description": "Türkçe minimalist alışkanlık bırakma, temiz gün takibi, nefes desteği ve bulut yedekleme uygulaması.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

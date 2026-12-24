@@ -1,0 +1,25 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    {
+      "collectionGroup": "users",
+      "fieldPath": "cleanDates",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "users",
+      "fieldPath": "relapseDates",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "users",
+      "fieldPath": "urgeTimestamps",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "users",
+      "fieldPath": "relapseHistory",
+      "indexes": []
+    }
+  ]
+}

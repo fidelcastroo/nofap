@@ -1,0 +1,433 @@
+package com.example
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.NoFapRepository
+import com.example.data.attemptSilentAutoSignIn
+import com.example.data.signOutUser
+import com.example.domain.UserProgress
+import com.example.reminders.ReminderScheduler
+import com.example.ui.AppTab
+import com.example.ui.NoFapViewModel
+import com.example.ui.ProgressUiState
+import com.example.ui.components.BadgeCelebrationDialog
+import com.example.ui.components.BadgesAndPhasesModal
+import com.example.ui.components.BedtimeReminderDialog
+import com.example.ui.components.DeleteAccountConfirmDialog
+import com.example.ui.components.GoalDaysDialog
+import com.example.ui.components.IntentionEditorDialog
+import com.example.ui.components.RelapseConfirmDialog
+import com.example.ui.components.TextOnlyBottomBar
+import com.example.ui.components.TrustedContactDialog
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.ProgressScreen
+import com.example.ui.screens.SupportScreen
+import com.example.ui.screens.TodayScreen
+import com.example.ui.theme.CreamText
+import com.example.ui.theme.NavyBackground
+import com.example.ui.theme.NavyCard
+import com.example.ui.theme.NoFapTheme
+import com.example.ui.theme.SlateMuted
+import com.example.ui.theme.WarmGold
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        ReminderScheduler.ensureNotificationChannel(applicationContext)
+
+        setContent {
+            NoFapTheme {
+                NoFapAppRoot()
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoFapAppRoot() {
+    val context = LocalContext.current
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    // Offline-safe startup: check locally cached FirebaseAuth.currentUser immediately
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var attemptedSilent by remember { mutableStateOf(currentUser != null) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!attemptedSilent && currentUser == null) {
+            attemptedSilent = true
+            val ok = attemptSilentAutoSignIn(context, credentialManager)
+            if (ok) {
+                currentUser = Firebase.auth.currentUser
+            }
+        }
+    }
+
+    val activeUser = currentUser
+    if (activeUser == null) {
+        AuthScreen(
+            onAuthSuccess = { currentUser = Firebase.auth.currentUser }
+        )
+    } else {
+        key(activeUser.uid) {
+            AuthenticatedMainShell(
+                userId = activeUser.uid,
+                userEmail = activeUser.email,
+                credentialManager = credentialManager
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedMainShell(
+    userId: String,
+    userEmail: String?,
+    credentialManager: CredentialManager
+) {
+    val context = LocalContext.current
+    val appContext = context.applicationContext
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val vm: NoFapViewModel = viewModel(
+        key = userId,
+        factory = viewModelFactory {
+            initializer {
+                NoFapViewModel(
+                    userId = userId,
+                    repository = NoFapRepository(appContext),
+                    appContext = appContext
+                )
+            }
+        }
+    )
+
+    val shellState by vm.shellState.collectAsStateWithLifecycle()
+    val progressState by vm.progressState.collectAsStateWithLifecycle()
+
+    // Lifecycle observer: refresh local date on ON_RESUME & pause breathing circle on ON_STOP
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isAppResumed by remember { mutableStateOf(true) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isAppResumed = true
+                    vm.refreshLocalClockIfNeeded()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    isAppResumed = false
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Dialog states
+    var showIntentionDialog by remember { mutableStateOf(false) }
+    var showBadgesModal by remember { mutableStateOf(false) }
+    var showReminderDialog by remember { mutableStateOf(false) }
+    var showGoalDialog by remember { mutableStateOf(false) }
+    var showContactDialog by remember { mutableStateOf(false) }
+    var showRelapseDialog by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
+
+    // Android 13+ POST_NOTIFICATIONS runtime flow when enabling bedtime reminder
+    var pendingReminderTime by remember { mutableStateOf<String?>(null) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pending = pendingReminderTime
+        pendingReminderTime = null
+        if (pending != null) {
+            if (granted) {
+                vm.updateBedtimeReminder(pending)
+            } else {
+                // Save time preference cleanly while informing user notifications are disabled
+                vm.updateBedtimeReminder(pending)
+                vm.showMessage("Bildirim izni verilmedi; hatırlatıcıyı Ayarlar'dan etkinleştirebilirsin.")
+            }
+        }
+    }
+
+    val requestAndSaveReminder: (String) -> Unit = { hhMm ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                vm.updateBedtimeReminder(hhMm)
+            } else {
+                pendingReminderTime = hhMm
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        } else {
+            vm.updateBedtimeReminder(hhMm)
+        }
+    }
+
+    // Keep local AlarmManager synced with cloud bedtimeReminderTime
+    val loadedProgress = (progressState as? ProgressUiState.Success)?.progress
+    LaunchedEffect(loadedProgress?.bedtimeReminderTime) {
+        val reminder = loadedProgress?.bedtimeReminderTime
+        if (reminder != null) {
+            ReminderScheduler.scheduleDailyReminder(appContext, reminder)
+        }
+    }
+
+    // Snackbar handler (including Undo check-in rollback)
+    LaunchedEffect(shellState.snackbar?.id) {
+        val payload = shellState.snackbar ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = payload.message,
+            actionLabel = payload.actionLabel,
+            duration = if (payload.isUndoCheckIn) SnackbarDuration.Long else SnackbarDuration.Short
+        )
+        if (result == SnackbarResult.ActionPerformed && payload.isUndoCheckIn) {
+            vm.undoLastCheckIn()
+        } else {
+            vm.clearSnackbar()
+        }
+    }
+
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NavyBackground),
+        containerColor = NavyBackground,
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = NavyCard,
+                    contentColor = CreamText,
+                    actionColor = WarmGold,
+                    shape = RoundedCornerShape(16.dp)
+                )
+            }
+        },
+        bottomBar = {
+            TextOnlyBottomBar(
+                selectedTab = shellState.selectedTab,
+                onSelectTab = vm::selectTab
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(NavyBackground)
+                .statusBarsPadding()
+                .padding(bottom = innerPadding.calculateBottomPadding())
+        ) {
+            when (val state = progressState) {
+                is ProgressUiState.Loading -> {
+                    CircularProgressIndicator(
+                        color = WarmGold,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+                is ProgressUiState.Error -> {
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = SlateMuted,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 32.dp)
+                    )
+                }
+                is ProgressUiState.Success -> {
+                    val progress: UserProgress = state.progress
+                    val peakWindow = vm.peakUrgeWindow(progress)
+
+                    when (shellState.selectedTab) {
+                        AppTab.TODAY -> TodayScreen(
+                            progress = progress,
+                            today = shellState.today,
+                            currentHour = shellState.currentHour,
+                            onEditIntentionClick = { showIntentionDialog = true },
+                            onOpenBadgesModal = { showBadgesModal = true },
+                            onCheckInToday = vm::checkInToday,
+                            onUrgeClick = vm::logUrgeAndOpenSupport
+                        )
+
+                        AppTab.PROGRESS -> ProgressScreen(
+                            progress = progress,
+                            today = shellState.today,
+                            userEmail = userEmail,
+                            peakWindow = peakWindow,
+                            onOpenReminderDialog = { showReminderDialog = true },
+                            onDisableReminder = { vm.updateBedtimeReminder(null) },
+                            onOpenGoalDialog = { showGoalDialog = true },
+                            onOpenContactDialog = { showContactDialog = true },
+                            onOpenRelapseDialog = { showRelapseDialog = true },
+                            onOpenBadgesModal = { showBadgesModal = true },
+                            onSignOutClick = {
+                                scope.launch {
+                                    signOutUser(credentialManager)
+                                }
+                            },
+                            onOpenDeleteAccountDialog = { showDeleteAccountDialog = true }
+                        )
+
+                        AppTab.SUPPORT -> SupportScreen(
+                            progress = progress,
+                            isBreathingActive = isAppResumed && shellState.selectedTab == AppTab.SUPPORT,
+                            breathingAutoStartToken = shellState.breathingAutoStartToken,
+                            onOvercomeUrge = vm::overcomeUrge,
+                            onOpenContactDialog = { showContactDialog = true },
+                            onShowMessage = vm::showMessage
+                        )
+                    }
+
+                    if (shellState.isBusyAction) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(NavyBackground.copy(alpha = 0.65f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = WarmGold)
+                        }
+                    }
+
+                    if (showIntentionDialog) {
+                        val initial = if (progress.intentionDate == shellState.today.toString()) {
+                            progress.dailyIntention
+                        } else {
+                            ""
+                        }
+                        IntentionEditorDialog(
+                            initialText = initial,
+                            onSave = vm::saveIntention,
+                            onDismiss = { showIntentionDialog = false }
+                        )
+                    }
+
+                    if (showBadgesModal) {
+                        BadgesAndPhasesModal(
+                            progress = progress,
+                            onDismiss = { showBadgesModal = false }
+                        )
+                    }
+
+                    if (showReminderDialog) {
+                        BedtimeReminderDialog(
+                            currentReminder = progress.bedtimeReminderTime,
+                            peakWindow = peakWindow,
+                            onSave = requestAndSaveReminder,
+                            onDisable = { vm.updateBedtimeReminder(null) },
+                            onDismiss = { showReminderDialog = false }
+                        )
+                    }
+
+                    if (showGoalDialog) {
+                        GoalDaysDialog(
+                            currentGoal = progress.goalDays,
+                            onSave = vm::updateGoalDays,
+                            onDismiss = { showGoalDialog = false }
+                        )
+                    }
+
+                    if (showContactDialog) {
+                        TrustedContactDialog(
+                            initialName = progress.trustedContactName,
+                            initialPhone = progress.trustedContactPhone,
+                            onSave = vm::updateTrustedContact,
+                            onDismiss = { showContactDialog = false }
+                        )
+                    }
+
+                    if (showRelapseDialog) {
+                        RelapseConfirmDialog(
+                            currentStreak = progress.currentStreak,
+                            onConfirm = vm::recordRelapse,
+                            onDismiss = { showRelapseDialog = false }
+                        )
+                    }
+
+                    if (showDeleteAccountDialog) {
+                        DeleteAccountConfirmDialog(
+                            onConfirm = {
+                                vm.deleteAccountAndCloudData(
+                                    activityContext = context,
+                                    credentialManager = credentialManager,
+                                    onCompleted = {}
+                                )
+                            },
+                            onDismiss = { showDeleteAccountDialog = false }
+                        )
+                    }
+
+                    if (shellState.newlyUnlockedBadges.isNotEmpty()) {
+                        BadgeCelebrationDialog(
+                            badges = shellState.newlyUnlockedBadges,
+                            onDismiss = vm::dismissBadgeCelebration
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

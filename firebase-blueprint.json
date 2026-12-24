@@ -1,0 +1,100 @@
+{
+  "entities": {
+    "UserProgress": {
+      "title": "UserProgress",
+      "description": "Per-user NoFap Tracker progress, daily intention, urge analytics, badges, trusted contact, and reminder settings stored at /users/{userId}.",
+      "type": "object",
+      "properties": {
+        "cleanDates": {
+          "type": "array",
+          "description": "List of local ISO dates (YYYY-MM-DD) marked clean (max 5000)."
+        },
+        "relapseDates": {
+          "type": "array",
+          "description": "List of local ISO dates (YYYY-MM-DD) when a relapse was recorded (max 2000)."
+        },
+        "streakResetAt": {
+          "type": "integer",
+          "description": "Optional epoch milliseconds of the most recent relapse/streak reset."
+        },
+        "relapseHistory": {
+          "type": "array",
+          "description": "List of relapse record maps {date, timestamp, note, previousStreak} (max 500; note max 500 chars)."
+        },
+        "currentStreak": {
+          "type": "integer",
+          "description": "Current consecutive clean days count."
+        },
+        "longestStreak": {
+          "type": "integer",
+          "description": "Longest clean days streak ever recorded."
+        },
+        "goalDays": {
+          "type": "integer",
+          "description": "Target clean days goal (default 90, range 1..3650)."
+        },
+        "dailyIntention": {
+          "type": "string",
+          "description": "Today's personal intention text (max 500 chars)."
+        },
+        "intentionDate": {
+          "type": "string",
+          "description": "Local ISO date (YYYY-MM-DD) associated with dailyIntention."
+        },
+        "urgeTimestamps": {
+          "type": "array",
+          "description": "Epoch millisecond timestamps for logged urges (max 10000)."
+        },
+        "urgesOvercomeCount": {
+          "type": "integer",
+          "description": "Total number of urges overcome."
+        },
+        "unlockedBadges": {
+          "type": "object",
+          "description": "Map of badgeId -> earned local ISO date (YYYY-MM-DD), max 50 entries."
+        },
+        "trustedContactName": {
+          "type": "string",
+          "description": "Optional trusted contact display name (max 100 chars)."
+        },
+        "trustedContactPhone": {
+          "type": "string",
+          "description": "Optional trusted contact phone number (max 40 chars)."
+        },
+        "bedtimeReminderTime": {
+          "type": "string",
+          "description": "Optional bedtime reminder in HH:mm 24-hour format (e.g. 22:30)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "cleanDates",
+        "relapseDates",
+        "relapseHistory",
+        "currentStreak",
+        "longestStreak",
+        "goalDays",
+        "dailyIntention",
+        "intentionDate",
+        "urgeTimestamps",
+        "urgesOvercomeCount",
+        "unlockedBadges",
+        "trustedContactName",
+        "trustedContactPhone",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProgress"
+      },
+      "description": "Private progress document strictly owned by the authenticated Google user."
+    }
+  }
+}
