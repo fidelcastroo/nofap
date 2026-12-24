@@ -14,14 +14,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,18 +32,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.domain.BadgesAndPhases
 import com.example.domain.PeakHourAnalyzer
 import com.example.domain.PeakUrgeWindow
 import com.example.domain.StreakEngine
 import com.example.domain.UserProgress
 import com.example.ui.components.BadgeEmblem
-import com.example.ui.components.NoFapCard
+import com.example.ui.components.FilizCard
 import com.example.ui.theme.CreamText
 import com.example.ui.theme.MutedError
 import com.example.ui.theme.NavyBackground
@@ -74,7 +73,6 @@ fun ProgressScreen(
     onOpenReminderDialog: () -> Unit,
     onDisableReminder: () -> Unit,
     onOpenGoalDialog: () -> Unit,
-    onOpenContactDialog: () -> Unit,
     onOpenRelapseDialog: () -> Unit,
     onOpenBadgesModal: () -> Unit,
     onSignOutClick: () -> Unit,
@@ -83,7 +81,9 @@ fun ProgressScreen(
 ) {
     val zone = ZoneId.systemDefault()
     var displayedMonth by remember { mutableStateOf(YearMonth.from(today)) }
-    val currentPhase = BadgesAndPhases.currentPhase(progress.currentStreak)
+    val currentPhase = remember(progress.currentStreak) {
+        BadgesAndPhases.currentPhase(progress.currentStreak)
+    }
     val badgeStatuses = remember(
         progress.currentStreak,
         progress.longestStreak,
@@ -123,7 +123,7 @@ fun ProgressScreen(
             Spacer(modifier = Modifier.height(22.dp))
 
             // Calendar card: Monday start, NO weekday header row, subtle minimal month arrows
-            NoFapCard(modifier = Modifier.testTag("calendar_card")) {
+            FilizCard(modifier = Modifier.testTag("calendar_card")) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -148,10 +148,10 @@ fun ProgressScreen(
                             modifier = Modifier.testTag("prev_month_button")
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                painter = painterResource(id = R.drawable.ic_chevron_left),
                                 contentDescription = "Önceki ay",
                                 tint = SlateSubtle.copy(alpha = 0.55f),
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                         IconButton(
@@ -159,10 +159,10 @@ fun ProgressScreen(
                             modifier = Modifier.testTag("next_month_button")
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                painter = painterResource(id = R.drawable.ic_chevron_right),
                                 contentDescription = "Sonraki ay",
                                 tint = SlateSubtle.copy(alpha = 0.55f),
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -185,7 +185,7 @@ fun ProgressScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                NoFapCard(
+                FilizCard(
                     modifier = Modifier
                         .weight(1f)
                         .testTag("longest_streak_card")
@@ -205,7 +205,7 @@ fun ProgressScreen(
                     )
                 }
 
-                NoFapCard(
+                FilizCard(
                     modifier = Modifier
                         .weight(1f)
                         .testTag("urges_overcome_card")
@@ -229,7 +229,7 @@ fun ProgressScreen(
             Spacer(modifier = Modifier.height(16.dp))
 
             // Dynamic peak urge hour insight card
-            NoFapCard(
+            FilizCard(
                 modifier = Modifier.testTag("peak_hour_card"),
                 onClick = onOpenReminderDialog
             ) {
@@ -271,7 +271,7 @@ fun ProgressScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            NoFapCard(onClick = onOpenBadgesModal) {
+            FilizCard(onClick = onOpenBadgesModal) {
                 Text(
                     text = currentPhase.rangeLabel,
                     style = MaterialTheme.typography.labelMedium,
@@ -300,7 +300,7 @@ fun ProgressScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            val unlockedCount = badgeStatuses.count { it.isUnlocked }
+            val unlockedCount = remember(badgeStatuses) { badgeStatuses.count { it.isUnlocked } }
             Text(
                 text = "Rozetlerin ($unlockedCount / ${badgeStatuses.size})",
                 style = MaterialTheme.typography.titleMedium,
@@ -314,7 +314,7 @@ fun ProgressScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     rowItems.forEach { badge ->
-                        NoFapCard(
+                        FilizCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(bottom = 10.dp),
@@ -339,11 +339,7 @@ fun ProgressScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = if (badge.isUnlocked) {
-                                        "Açıldı"
-                                    } else {
-                                        "${badge.remaining} kaldı"
-                                    },
+                                    text = if (badge.isUnlocked) "Açıldı" else "${badge.remaining} kaldı",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (badge.isUnlocked) WarmGold else SlateSubtle,
                                     textAlign = TextAlign.Center
@@ -357,7 +353,7 @@ fun ProgressScreen(
                 }
             }
 
-            // Below-the-fold: Account & Settings
+            // Below-the-fold: Account & Settings (trusted contact row removed)
             Spacer(modifier = Modifier.height(24.dp))
 
             Text(
@@ -369,7 +365,7 @@ fun ProgressScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            NoFapCard(modifier = Modifier.testTag("settings_card")) {
+            FilizCard(modifier = Modifier.testTag("settings_card")) {
                 if (!userEmail.isNullOrBlank()) {
                     Text(
                         text = "Google hesabı",
@@ -390,19 +386,6 @@ fun ProgressScreen(
                     subtitle = "${progress.goalDays} gün",
                     onClick = onOpenGoalDialog,
                     testTag = "setting_goal_row"
-                )
-                SettingsDivider()
-
-                SettingsRow(
-                    title = "Güvendiğin kişi",
-                    subtitle = when {
-                        progress.trustedContactPhone.isNotBlank() && progress.trustedContactName.isNotBlank() ->
-                            "${progress.trustedContactName} · ${progress.trustedContactPhone}"
-                        progress.trustedContactPhone.isNotBlank() -> progress.trustedContactPhone
-                        else -> "Eklenmedi"
-                    },
-                    onClick = onOpenContactDialog,
-                    testTag = "setting_contact_row"
                 )
                 SettingsDivider()
 
@@ -451,7 +434,7 @@ fun ProgressScreen(
 
                 SettingsRow(
                     title = "Hesabı ve bulut verilerini sil",
-                    subtitle = "Tüm kayıtları kalıcı olarak kaldırır",
+                    subtitle = "Tüm kayıtları ve notları kalıcı olarak kaldırır",
                     titleColor = MutedError,
                     onClick = onOpenDeleteAccountDialog,
                     testTag = "setting_delete_account_row"
@@ -470,27 +453,27 @@ private fun MondayStartCalendarGrid(
     progress: UserProgress,
     zoneId: ZoneId
 ) {
-    val firstDay = yearMonth.atDay(1)
-    // Monday = 0, ..., Sunday = 6
-    val leadingEmptyCells = when (firstDay.dayOfWeek) {
-        DayOfWeek.MONDAY -> 0
-        DayOfWeek.TUESDAY -> 1
-        DayOfWeek.WEDNESDAY -> 2
-        DayOfWeek.THURSDAY -> 3
-        DayOfWeek.FRIDAY -> 4
-        DayOfWeek.SATURDAY -> 5
-        DayOfWeek.SUNDAY -> 6
-    }
-
-    val totalDays = yearMonth.lengthOfMonth()
-    val cells = buildList<Int?> {
-        repeat(leadingEmptyCells) { add(null) }
-        for (d in 1..totalDays) add(d)
-        while (size % 7 != 0) add(null)
+    val cells = remember(yearMonth) {
+        val firstDay = yearMonth.atDay(1)
+        val leadingEmptyCells = when (firstDay.dayOfWeek) {
+            DayOfWeek.MONDAY -> 0
+            DayOfWeek.TUESDAY -> 1
+            DayOfWeek.WEDNESDAY -> 2
+            DayOfWeek.THURSDAY -> 3
+            DayOfWeek.FRIDAY -> 4
+            DayOfWeek.SATURDAY -> 5
+            DayOfWeek.SUNDAY -> 6
+        }
+        val totalDays = yearMonth.lengthOfMonth()
+        buildList<Int?> {
+            repeat(leadingEmptyCells) { add(null) }
+            for (d in 1..totalDays) add(d)
+            while (size % 7 != 0) add(null)
+        }.chunked(7)
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        cells.chunked(7).forEach { week ->
+        cells.forEach { week ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -508,7 +491,6 @@ private fun MondayStartCalendarGrid(
                         val isRelapsed = StreakEngine.isRelapsedOnDate(
                             date, progress.relapseDates, progress.streakResetAt, zoneId
                         )
-                        // Relapse overrides clean state so a same-day reset shows dark-navy + gold outline
                         val isClean = StreakEngine.isEffectivelyCleanOnDate(
                             date = date,
                             cleanDates = progress.cleanDates,
@@ -544,11 +526,7 @@ private fun MondayStartCalendarGrid(
                                 text = "$dayNumber",
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontSize = 14.sp,
-                                    fontWeight = when {
-                                        isClean -> FontWeight.SemiBold
-                                        isToday -> FontWeight.SemiBold
-                                        else -> FontWeight.Normal
-                                    }
+                                    fontWeight = if (isClean || isToday) FontWeight.SemiBold else FontWeight.Normal
                                 ),
                                 color = when {
                                     isClean -> NavyBackground
@@ -570,7 +548,7 @@ private fun SettingsRow(
     title: String,
     subtitle: String,
     onClick: () -> Unit,
-    titleColor: androidx.compose.ui.graphics.Color = CreamText,
+    titleColor: Color = CreamText,
     testTag: String = ""
 ) {
     Column(

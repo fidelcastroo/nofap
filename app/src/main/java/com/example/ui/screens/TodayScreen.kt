@@ -1,31 +1,50 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.domain.BadgesAndPhases
+import com.example.domain.RankSystem
 import com.example.domain.StreakEngine
 import com.example.domain.UserProgress
+import com.example.ui.components.FilizCard
 import com.example.ui.components.GoldPillButton
-import com.example.ui.components.NoFapCard
 import com.example.ui.components.OutlinedPillButton
 import com.example.ui.components.RadialTickRing
+import com.example.ui.components.RankBadgePill
 import com.example.ui.theme.CreamText
+import com.example.ui.theme.NavyBorder
+import com.example.ui.theme.NavyCard
 import com.example.ui.theme.PlayfairDisplayFamily
 import com.example.ui.theme.SlateMuted
 import com.example.ui.theme.WarmGold
@@ -37,6 +56,8 @@ fun TodayScreen(
     progress: UserProgress,
     today: LocalDate,
     currentHour: Int,
+    onEditDayClick: () -> Unit,
+    onResetClick: () -> Unit,
     onEditIntentionClick: () -> Unit,
     onOpenBadgesModal: () -> Unit,
     onCheckInToday: () -> Unit,
@@ -45,17 +66,25 @@ fun TodayScreen(
 ) {
     val zone = ZoneId.systemDefault()
     val greeting = StreakEngine.greetingForHour(currentHour)
-    val isRelapsedToday = StreakEngine.isRelapsedOnDate(today, progress.relapseDates, progress.streakResetAt, zone)
-    val isCheckedInToday = StreakEngine.isEffectivelyCleanOnDate(
-        date = today,
-        cleanDates = progress.cleanDates,
-        relapseDates = progress.relapseDates,
-        streakResetAt = progress.streakResetAt,
-        today = today,
-        zoneId = zone
-    )
-
-    val milestone = BadgesAndPhases.nextStreakMilestone(progress.currentStreak)
+    val isRelapsedToday = remember(today, progress.relapseDates, progress.streakResetAt, zone) {
+        StreakEngine.isRelapsedOnDate(today, progress.relapseDates, progress.streakResetAt, zone)
+    }
+    val isCheckedInToday = remember(today, progress.cleanDates, progress.relapseDates, progress.streakResetAt, zone) {
+        StreakEngine.isEffectivelyCleanOnDate(
+            date = today,
+            cleanDates = progress.cleanDates,
+            relapseDates = progress.relapseDates,
+            streakResetAt = progress.streakResetAt,
+            today = today,
+            zoneId = zone
+        )
+    }
+    val rankTitle = remember(progress.currentStreak) {
+        RankSystem.rankTitleForStreak(progress.currentStreak)
+    }
+    val milestone = remember(progress.currentStreak) {
+        BadgesAndPhases.nextStreakMilestone(progress.currentStreak)
+    }
     val displayIntention = if (progress.intentionDate == today.toString()) {
         progress.dailyIntention.trim()
     } else {
@@ -75,29 +104,99 @@ fun TodayScreen(
                 .widthIn(max = 520.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            Text(
-                text = greeting,
-                fontFamily = PlayfairDisplayFamily,
-                fontSize = 36.sp,
-                lineHeight = 42.sp,
-                color = CreamText,
-                modifier = Modifier.fillMaxWidth()
-            )
+            // Top bar: Greeting left + circular edit button & bordered Sıfırla pill right
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = greeting,
+                    fontFamily = PlayfairDisplayFamily,
+                    fontSize = 32.sp,
+                    lineHeight = 38.sp,
+                    color = CreamText,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f)
+                )
 
-            Spacer(modifier = Modifier.height(24.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = NavyCard,
+                        border = BorderStroke(1.dp, NavyBorder)
+                    ) {
+                        IconButton(
+                            onClick = onEditDayClick,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("edit_start_day_button")
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_edit),
+                                contentDescription = "Günü düzenle",
+                                tint = WarmGold,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = NavyCard,
+                        border = BorderStroke(1.dp, NavyBorder),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .clickable(onClick = onResetClick)
+                            .testTag("reset_streak_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_reset),
+                                contentDescription = null,
+                                tint = CreamText,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Sıfırla",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = CreamText,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
 
             RadialTickRing(
                 currentStreak = progress.currentStreak,
                 goalDays = progress.goalDays,
-                size = 282.dp
+                size = 278.dp
             )
 
-            Spacer(modifier = Modifier.height(30.dp))
+            Spacer(modifier = Modifier.height(18.dp))
+
+            RankBadgePill(title = rankTitle)
+
+            Spacer(modifier = Modifier.height(24.dp))
 
             // Card 1: Daily Intention
-            NoFapCard(
+            FilizCard(
                 modifier = Modifier.testTag("intention_card"),
                 onClick = onEditIntentionClick
             ) {
@@ -120,7 +219,7 @@ fun TodayScreen(
             Spacer(modifier = Modifier.height(16.dp))
 
             // Card 2: Next Milestone -> opens Badges & Phases
-            NoFapCard(
+            FilizCard(
                 modifier = Modifier.testTag("milestone_card"),
                 onClick = onOpenBadgesModal
             ) {

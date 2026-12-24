@@ -80,17 +80,17 @@ fun AuthScreen(
         ) {
             Image(
                 painter = painterResource(id = R.drawable.brand_logo),
-                contentDescription = "NoFap Tracker logosu",
+                contentDescription = "Filiz logosu",
                 modifier = Modifier.size(164.dp)
             )
 
             Spacer(modifier = Modifier.height(24.dp))
 
             Text(
-                text = "NoFap Tracker",
+                text = "Filiz",
                 fontFamily = PlayfairDisplayFamily,
-                fontSize = 36.sp,
-                lineHeight = 42.sp,
+                fontSize = 38.sp,
+                lineHeight = 44.sp,
                 color = CreamText,
                 textAlign = TextAlign.Center
             )

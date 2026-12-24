@@ -71,7 +71,7 @@ object BadgesAndPhases {
             title = "İlk Sınırları Kurma",
             summary = "İlk hafta otomatik alışkanlık kalıplarını fark etme dönemidir. Dürtüler sık gelebilir ama her biri birkaç dakika içinde yükselip iner.",
             commonTriggers = "Eski saat rutinleri, yorgunluk, aniden boş kalmak ve sosyal medyada tetikleyici içerikler.",
-            routineAdvice = "Dürtü geldiğinde ortam değiştir, 4-4-6 nefes döngüsünü tamamla ve telefonu yatağın uzağında şarj et."
+            routineAdvice = "Dürtü geldiğinde ortam değiştir, 4-4-4 nefes döngüsünü tamamla ve telefonu yatağın uzağında şarj et."
         ),
         RecoveryPhase(
             index = 2,
@@ -87,7 +87,7 @@ object BadgesAndPhases {
             title = "Tetikleyici Yönetimi",
             summary = "Alışkanlık zinciri güçlendikçe duygusal tetikleyiciler (stres, öfke, hayal kırıklığı) daha görünür hale gelir.",
             commonTriggers = "Yoğun iş veya sınav stresi, uykusuzluk ve yalnız geçirilen hafta sonu akşamları.",
-            routineAdvice = "Stres anlarında ekrana yönelmek yerine kısa yürüyüş, soğuk su veya güvendiğin biriyle sohbet planı uygula."
+            routineAdvice = "Stres anlarında ekrana yönelmek yerine kısa yürüyüş, soğuk su veya birkaç dakikalık not yazma rutini uygula."
         ),
         RecoveryPhase(
             index = 4,

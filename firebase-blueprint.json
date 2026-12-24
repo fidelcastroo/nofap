@@ -2,7 +2,7 @@
   "entities": {
     "UserProgress": {
       "title": "UserProgress",
-      "description": "Per-user NoFap Tracker progress, daily intention, urge analytics, badges, trusted contact, and reminder settings stored at /users/{userId}.",
+      "description": "Per-user Filiz progress, daily intention, urge analytics, badges, and reminder settings stored at /users/{userId}.",
       "type": "object",
       "properties": {
         "cleanDates": {
@@ -11,15 +11,15 @@
         },
         "relapseDates": {
           "type": "array",
-          "description": "List of local ISO dates (YYYY-MM-DD) when a relapse was recorded (max 2000)."
+          "description": "List of local ISO dates (YYYY-MM-DD) when a reset/relapse was recorded (max 2000)."
         },
         "streakResetAt": {
           "type": "integer",
-          "description": "Optional epoch milliseconds of the most recent relapse/streak reset."
+          "description": "Optional epoch milliseconds of the most recent reset; cleared when manually setting start day."
         },
         "relapseHistory": {
           "type": "array",
-          "description": "List of relapse record maps {date, timestamp, note, previousStreak} (max 500; note max 500 chars)."
+          "description": "List of reset record maps {date, timestamp, note, previousStreak} (max 500; note max 500 chars)."
         },
         "currentStreak": {
           "type": "integer",
@@ -47,19 +47,11 @@
         },
         "urgesOvercomeCount": {
           "type": "integer",
-          "description": "Total number of urges overcome."
+          "description": "Total number of urges / breathing cycles completed."
         },
         "unlockedBadges": {
           "type": "object",
           "description": "Map of badgeId -> earned local ISO date (YYYY-MM-DD), max 50 entries."
-        },
-        "trustedContactName": {
-          "type": "string",
-          "description": "Optional trusted contact display name (max 100 chars)."
-        },
-        "trustedContactPhone": {
-          "type": "string",
-          "description": "Optional trusted contact phone number (max 40 chars)."
         },
         "bedtimeReminderTime": {
           "type": "string",
@@ -83,8 +75,47 @@
         "urgeTimestamps",
         "urgesOvercomeCount",
         "unlockedBadges",
-        "trustedContactName",
-        "trustedContactPhone",
+        "updatedAt"
+      ]
+    },
+    "NoteItem": {
+      "title": "NoteItem",
+      "description": "Personal daily feeling or quote note stored at /users/{userId}/notes/{noteId}.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Optional note title (0..120 chars)."
+        },
+        "content": {
+          "type": "string",
+          "description": "Note body text (0..4000 chars; either title or content must be non-empty)."
+        },
+        "dateIso": {
+          "type": "string",
+          "description": "Local ISO date string (YYYY-MM-DD)."
+        },
+        "clientCreatedAtMs": {
+          "type": "integer",
+          "description": "Client epoch ms fallback used for deterministic sorting while serverTimestamp is pending offline."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "title",
+        "content",
+        "dateIso",
+        "clientCreatedAtMs",
+        "createdAt",
         "updatedAt"
       ]
     }
@@ -94,7 +125,13 @@
       "schema": {
         "$ref": "#/entities/UserProgress"
       },
-      "description": "Private progress document strictly owned by the authenticated Google user."
+      "description": "Private Filiz progress document strictly owned by the authenticated Google user."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": {
+        "$ref": "#/entities/NoteItem"
+      },
+      "description": "Private personal notes subcollection owned by the authenticated Google user."
     }
   }
 }

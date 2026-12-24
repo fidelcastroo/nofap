@@ -2,17 +2,20 @@ package com.example.ui
 
 import android.content.Context
 import androidx.credentials.CredentialManager
+import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.NoFapRepository
+import com.example.data.FilizRepository
+import com.example.data.ReauthMismatchException
+import com.example.data.hasActiveNetwork
 import com.example.data.isLikelyOfflineError
 import com.example.data.reauthenticateWithGoogle
 import com.example.data.signOutUser
 import com.example.domain.BadgeDefinition
 import com.example.domain.BadgesAndPhases
+import com.example.domain.NoteItem
 import com.example.domain.PeakHourAnalyzer
 import com.example.domain.PeakUrgeWindow
-import com.example.domain.RelapseEntry
 import com.example.domain.StreakEngine
 import com.example.domain.UndoCheckInSnapshot
 import com.example.domain.UserProgress
@@ -27,6 +30,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -39,6 +43,7 @@ import java.time.ZoneId
 enum class AppTab(val label: String) {
     TODAY("Bugün"),
     PROGRESS("İlerleme"),
+    NOTES("Notlar"),
     SUPPORT("Destek")
 }
 
@@ -46,6 +51,12 @@ sealed interface ProgressUiState {
     data object Loading : ProgressUiState
     data class Success(val progress: UserProgress) : ProgressUiState
     data class Error(val message: String) : ProgressUiState
+}
+
+sealed interface NotesUiState {
+    data object Loading : NotesUiState
+    data class Success(val notes: List<NoteItem>) : NotesUiState
+    data class Error(val message: String) : NotesUiState
 }
 
 data class SnackbarPayload(
@@ -66,42 +77,44 @@ data class ShellUiState(
     val isBusyAction: Boolean = false
 )
 
-class NoFapViewModel(
+class FilizViewModel(
     private val userId: String,
-    private val repository: NoFapRepository,
+    private val repository: FilizRepository,
     private val appContext: Context
 ) : ViewModel() {
 
     private val _shellState = MutableStateFlow(ShellUiState())
     val shellState: StateFlow<ShellUiState> = _shellState.asStateFlow()
 
-    private var lastOvercomeClickMs: Long = 0L
+    private var lastBreathingCycleMs: Long = 0L
 
-    val progressState: StateFlow<ProgressUiState> = repository.observeProgress(userId)
-        .map<UserProgress, ProgressUiState> { raw ->
-            val today = _shellState.value.today
-            val zone = ZoneId.systemDefault()
-            val computedCurrent = StreakEngine.calculateCurrentStreak(
-                cleanDates = raw.cleanDates,
-                relapseDates = raw.relapseDates,
-                streakResetAt = raw.streakResetAt,
-                today = today,
-                zoneId = zone
-            )
-            val computedLongest = StreakEngine.calculateLongestStreak(
-                cleanDates = raw.cleanDates,
-                relapseDates = raw.relapseDates,
-                existingLongest = raw.longestStreak,
-                streakResetAt = raw.streakResetAt,
-                today = today,
-                zoneId = zone
-            )
-            val normalized = raw.copy(
+    val progressState: StateFlow<ProgressUiState> = combine(
+        repository.observeProgress(userId),
+        _shellState.map { it.today }
+    ) { raw, today ->
+        val zone = ZoneId.systemDefault()
+        val computedCurrent = StreakEngine.calculateCurrentStreak(
+            cleanDates = raw.cleanDates,
+            relapseDates = raw.relapseDates,
+            streakResetAt = raw.streakResetAt,
+            today = today,
+            zoneId = zone
+        )
+        val computedLongest = StreakEngine.calculateLongestStreak(
+            cleanDates = raw.cleanDates,
+            relapseDates = raw.relapseDates,
+            existingLongest = raw.longestStreak,
+            streakResetAt = raw.streakResetAt,
+            today = today,
+            zoneId = zone
+        )
+        ProgressUiState.Success(
+            raw.copy(
                 currentStreak = computedCurrent,
                 longestStreak = computedLongest
             )
-            ProgressUiState.Success(normalized)
-        }
+        ) as ProgressUiState
+    }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
@@ -119,6 +132,27 @@ class NoFapViewModel(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000L),
             initialValue = ProgressUiState.Loading
+        )
+
+    val notesState: StateFlow<NotesUiState> = repository.observeNotes(userId)
+        .map<List<NoteItem>, NotesUiState> { NotesUiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val root = firestoreError ?: error
+            val msg = if (isLikelyOfflineError(root)) {
+                "Notlara şu an ulaşılamıyor. Bağlantı geldiğinde otomatik eşitlenir."
+            } else {
+                "Notlar yüklenemedi. Lütfen biraz sonra tekrar dene."
+            }
+            emit(NotesUiState.Error(msg))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = NotesUiState.Loading
         )
 
     init {
@@ -154,7 +188,7 @@ class NoFapViewModel(
         val zone = ZoneId.systemDefault()
 
         if (StreakEngine.isRelapsedOnDate(today, current.relapseDates, current.streakResetAt, zone)) {
-            showMessage("Bugün için nüks kaydı bulunuyor. Yeni seri yarın başlayacak.")
+            showMessage("Bugün için sıfırlama kaydı bulunuyor. Yeni seri yarın başlayacak.")
             return
         }
         if (today.toString() in current.cleanDates) {
@@ -262,6 +296,63 @@ class NoFapViewModel(
         }
     }
 
+    fun resetStreakToday(note: String = "") {
+        val current = currentProgressOrDefault()
+        val today = _shellState.value.today
+        val next = StreakEngine.applyReset(
+            progress = current,
+            note = note,
+            today = today,
+            nowMs = System.currentTimeMillis()
+        )
+
+        viewModelScope.launch {
+            val result = repository.saveProgress(next)
+            if (result.isSuccess) {
+                _shellState.update {
+                    it.copy(
+                        undoSnapshot = null,
+                        snackbar = SnackbarPayload(
+                            message = "Seri sıfırlandı. Geçmişin ve rozetlerin korundu."
+                        )
+                    )
+                }
+            } else {
+                showMessage("Sıfırlama kaydedilemedi. Lütfen tekrar dene.")
+            }
+        }
+    }
+
+    fun setManualStartDay(selectedDays: Int) {
+        val current = currentProgressOrDefault()
+        val today = _shellState.value.today
+        val zone = ZoneId.systemDefault()
+        val resultData = StreakEngine.applyManualStartDay(
+            progress = current,
+            selectedDays = selectedDays,
+            today = today,
+            zoneId = zone
+        )
+
+        viewModelScope.launch {
+            val result = repository.saveProgress(resultData.progress)
+            if (result.isSuccess) {
+                val safeDays = selectedDays.coerceIn(0, UserProgress.MAX_MANUAL_DAYS)
+                _shellState.update {
+                    it.copy(
+                        undoSnapshot = null,
+                        newlyUnlockedBadges = resultData.newlyUnlockedBadges,
+                        snackbar = SnackbarPayload(
+                            message = "Sayaç $safeDays. günden başlatıldı."
+                        )
+                    )
+                }
+            } else {
+                showMessage("Başlangıç günü kaydedilemedi. Lütfen tekrar dene.")
+            }
+        }
+    }
+
     fun saveIntention(text: String) {
         val trimmed = text.trim().take(UserProgress.MAX_INTENTION_LENGTH)
         val current = currentProgressOrDefault()
@@ -276,6 +367,41 @@ class NoFapViewModel(
                 showMessage("Bugünkü niyetin kaydedildi.")
             } else {
                 showMessage("Niyet kaydedilemedi. Tekrar dene.")
+            }
+        }
+    }
+
+    fun saveNote(noteId: String, title: String, content: String) {
+        val cleanTitle = title.trim().take(NoteItem.MAX_TITLE_LENGTH)
+        val cleanContent = content.trim().take(NoteItem.MAX_CONTENT_LENGTH)
+        if (cleanTitle.isEmpty() && cleanContent.isEmpty()) return
+
+        val todayIso = _shellState.value.today.toString()
+        val item = NoteItem(
+            id = noteId,
+            title = cleanTitle,
+            content = cleanContent,
+            dateIso = todayIso,
+            clientCreatedAtMs = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            val result = repository.saveNote(item)
+            if (result.isSuccess) {
+                showMessage(if (noteId.isBlank()) "Not kaydedildi." else "Not güncellendi.")
+            } else {
+                showMessage("Not kaydedilemedi. Lütfen tekrar dene.")
+            }
+        }
+    }
+
+    fun deleteNote(noteId: String) {
+        if (noteId.isBlank()) return
+        viewModelScope.launch {
+            val result = repository.deleteNote(noteId)
+            if (result.isSuccess) {
+                showMessage("Not silindi.")
+            } else {
+                showMessage("Not silinemedi. Lütfen tekrar dene.")
             }
         }
     }
@@ -300,11 +426,11 @@ class NoFapViewModel(
         }
     }
 
-    fun overcomeUrge() {
+    fun onBreathingCycleCompleted() {
         val nowMs = System.currentTimeMillis()
-        // Double-tap spam protection
-        if (nowMs - lastOvercomeClickMs < 1500L) return
-        lastOvercomeClickMs = nowMs
+        // Safeguard against double firing within a cycle (< 10 seconds)
+        if (nowMs - lastBreathingCycleMs < 10_000L) return
+        lastBreathingCycleMs = nowMs
 
         val current = currentProgressOrDefault()
         val todayIso = _shellState.value.today.toString()
@@ -324,61 +450,14 @@ class NoFapViewModel(
 
         viewModelScope.launch {
             val result = repository.saveProgress(next)
-            if (result.isSuccess) {
-                _shellState.update {
-                    it.copy(
-                        newlyUnlockedBadges = newlyUnlocked,
-                        snackbar = SnackbarPayload(message = "Harika iş. Bir dürtüyü daha atlattın.")
-                    )
-                }
-            } else {
-                showMessage("Kayıt güncellenemedi. Lütfen tekrar dene.")
-            }
-        }
-    }
-
-    fun recordRelapse(note: String) {
-        val current = currentProgressOrDefault()
-        val today = _shellState.value.today
-        val todayIso = today.toString()
-        val nowMs = System.currentTimeMillis()
-        val cleanNote = note.trim().take(UserProgress.MAX_RELAPSE_NOTE_LENGTH)
-
-        val entry = RelapseEntry(
-            date = todayIso,
-            timestamp = nowMs,
-            note = cleanNote,
-            previousStreak = current.currentStreak.toLong()
-        )
-
-        // Preserve historical cleanDates, longestStreak, and unlockedBadges!
-        val next = current.copy(
-            relapseDates = (current.relapseDates + todayIso).distinct().sorted(),
-            streakResetAt = nowMs,
-            relapseHistory = (current.relapseHistory + entry).takeLast(UserProgress.MAX_RELAPSE_HISTORY),
-            currentStreak = 0,
-            longestStreak = current.longestStreak
-        )
-
-        viewModelScope.launch {
-            val result = repository.saveProgress(next)
-            if (result.isSuccess) {
-                _shellState.update {
-                    it.copy(
-                        undoSnapshot = null,
-                        snackbar = SnackbarPayload(
-                            message = "Seri sıfırlandı. Geçmişin ve rozetlerin korundu."
-                        )
-                    )
-                }
-            } else {
-                showMessage("Nüks kaydı kaydedilemedi. Lütfen tekrar dene.")
+            if (result.isSuccess && newlyUnlocked.isNotEmpty()) {
+                _shellState.update { it.copy(newlyUnlockedBadges = newlyUnlocked) }
             }
         }
     }
 
     fun updateGoalDays(goalDays: Int) {
-        val safeGoal = goalDays.coerceIn(1, 3650)
+        val safeGoal = goalDays.coerceIn(1, UserProgress.MAX_MANUAL_DAYS)
         val current = currentProgressOrDefault()
         val next = current.copy(goalDays = safeGoal)
         viewModelScope.launch {
@@ -387,24 +466,6 @@ class NoFapViewModel(
                 showMessage("Hedef $safeGoal gün olarak güncellendi.")
             } else {
                 showMessage("Hedef güncellenemedi.")
-            }
-        }
-    }
-
-    fun updateTrustedContact(name: String, phone: String) {
-        val cleanName = name.trim().take(UserProgress.MAX_CONTACT_NAME_LENGTH)
-        val cleanPhone = phone.trim().take(UserProgress.MAX_CONTACT_PHONE_LENGTH)
-        val current = currentProgressOrDefault()
-        val next = current.copy(
-            trustedContactName = cleanName,
-            trustedContactPhone = cleanPhone
-        )
-        viewModelScope.launch {
-            val result = repository.saveProgress(next)
-            if (result.isSuccess) {
-                showMessage("Güvendiğin kişi kaydedildi.")
-            } else {
-                showMessage("Kişi bilgileri kaydedilemedi.")
             }
         }
     }
@@ -437,6 +498,11 @@ class NoFapViewModel(
         onCompleted: () -> Unit
     ) {
         viewModelScope.launch {
+            if (!hasActiveNetwork(activityContext)) {
+                showMessage("Hesap silme işlemi için aktif internet bağlantısı gerekli. Bağlantını kontrol edip tekrar dene.")
+                return@launch
+            }
+
             _shellState.update { it.copy(isBusyAction = true) }
             try {
                 val user = Firebase.auth.currentUser
@@ -445,12 +511,13 @@ class NoFapViewModel(
                         return@launch
                     }
 
-                // Step 1: Attempt deletion of Firestore users/{uid} after ensuring fresh auth if needed.
-                // Check recent auth by re-authenticating upfront so we never delete Firestore data and leave Auth orphaned.
+                // Step 1: Re-authenticate and confirm matching UID/email before deleting anything
                 val reauthResult = reauthenticateWithGoogle(activityContext, credentialManager)
                 if (reauthResult.isFailure) {
                     val err = reauthResult.exceptionOrNull()
                     val msg = when {
+                        err is ReauthMismatchException -> err.message ?: "Farklı hesap seçildi."
+                        err is GetCredentialCancellationException -> "Silme işlemi iptal edildi."
                         err != null && isLikelyOfflineError(err) ->
                             "Hesap silme işlemi için aktif internet bağlantısı gerekli. Bağlantını kontrol edip tekrar dene."
                         else ->
@@ -460,8 +527,8 @@ class NoFapViewModel(
                     return@launch
                 }
 
-                // Step 2: Delete Firestore users/{uid}
-                val docDeleteResult = repository.deleteUserDocument(user.uid)
+                // Step 2: Fetch all notes from SERVER, delete in chunked batches, then delete users/{uid}
+                val docDeleteResult = repository.deleteAllUserData(user.uid)
                 if (docDeleteResult.isFailure) {
                     val err = docDeleteResult.exceptionOrNull()
                     val msg = if (err != null && isLikelyOfflineError(err)) {
@@ -473,15 +540,15 @@ class NoFapViewModel(
                     return@launch
                 }
 
-                // Step 3: Delete FirebaseUser
+                // Step 3: Delete FirebaseUser so the same email can re-register fresh later
                 try {
                     user.delete().await()
-                } catch (e: FirebaseAuthRecentLoginRequiredException) {
+                } catch (_: FirebaseAuthRecentLoginRequiredException) {
                     showMessage("Yeniden doğrulama gerekli. Lütfen tekrar dene.")
                     return@launch
                 }
 
-                // Step 4: Cancel local reminder & clear credential state
+                // Step 4: Cancel local reminder & sign out (key(uid) unmounts listeners cleanly)
                 ReminderScheduler.cancelReminder(appContext)
                 signOutUser(credentialManager)
                 onCompleted()

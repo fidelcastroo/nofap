@@ -12,16 +12,29 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.util.Locale
 
 object ReminderScheduler {
 
-    const val CHANNEL_ID = "nofap_bedtime_reminder"
+    const val CHANNEL_ID = "filiz_bedtime_reminder"
+    private const val LEGACY_CHANNEL_ID = "nofap_bedtime_reminder"
     const val NOTIFICATION_ID = 2026
     private const val REQUEST_CODE = 2026
 
     fun ensureNotificationChannel(context: Context) {
+        val appContext = context.applicationContext
+        val migratedTime = ReminderPrefs.migrateLegacyIfNeeded(appContext)
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
+            // Remove legacy notification channel if it exists from v1.0
+            try {
+                if (manager.getNotificationChannel(LEGACY_CHANNEL_ID) != null) {
+                    manager.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+                }
+            } catch (_: Exception) {
+                // Non-fatal cleanup
+            }
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Uyku Hatırlatıcısı",
@@ -31,6 +44,11 @@ object ReminderScheduler {
             }
             manager.createNotificationChannel(channel)
         }
+
+        if (!migratedTime.isNullOrBlank()) {
+            cancelPendingIntentOnly(appContext)
+            scheduleDailyReminder(appContext, migratedTime)
+        }
     }
 
     fun scheduleDailyReminder(context: Context, hhMm: String) {
@@ -39,8 +57,9 @@ object ReminderScheduler {
         val minute = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: return
 
         val appContext = context.applicationContext
-        ReminderPrefs.saveTime(appContext, String.format("%02d:%02d", hour, minute))
-        ensureNotificationChannel(appContext)
+        val formatted = String.format(Locale.ROOT, "%02d:%02d", hour, minute)
+        ReminderPrefs.saveTime(appContext, formatted)
+        ensureChannelOnly(appContext)
 
         val alarmManager = appContext.getSystemService(AlarmManager::class.java) ?: return
         val pendingIntent = buildPendingIntent(appContext)
@@ -93,13 +112,31 @@ object ReminderScheduler {
     fun cancelReminder(context: Context) {
         val appContext = context.applicationContext
         ReminderPrefs.saveTime(appContext, null)
-        val alarmManager = appContext.getSystemService(AlarmManager::class.java) ?: return
-        alarmManager.cancel(buildPendingIntent(appContext))
+        cancelPendingIntentOnly(appContext)
     }
 
     fun rescheduleIfEnabled(context: Context) {
         val saved = ReminderPrefs.getTime(context) ?: return
         scheduleDailyReminder(context, saved)
+    }
+
+    private fun ensureChannelOnly(appContext: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Uyku Hatırlatıcısı",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Zorlandığın saatlerden önce akşam rutini hatırlatmaları."
+            }
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun cancelPendingIntentOnly(appContext: Context) {
+        val alarmManager = appContext.getSystemService(AlarmManager::class.java) ?: return
+        alarmManager.cancel(buildPendingIntent(appContext))
     }
 
     private fun buildPendingIntent(context: Context): PendingIntent {

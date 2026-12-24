@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -35,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,12 +46,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.domain.BadgeCategory
 import com.example.domain.StreakEngine
 import com.example.ui.AppTab
@@ -69,7 +74,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 @Composable
-fun NoFapCard(
+fun FilizCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
@@ -167,10 +172,36 @@ fun OutlinedPillButton(
 }
 
 /**
- * Strictly 3 text-only bottom navigation tabs (NO icons), matching bugun_5982b63b.png and destek_07384d88.png.
+ * Gold-bordered serif rank badge pill shown directly below the streak ring.
  */
 @Composable
-fun TextOnlyBottomBar(
+fun RankBadgePill(
+    title: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.testTag("rank_badge_pill"),
+        shape = RoundedCornerShape(24.dp),
+        color = NavyBackground,
+        border = BorderStroke(1.dp, WarmGold.copy(alpha = 0.55f))
+    ) {
+        Text(
+            text = title,
+            fontFamily = PlayfairDisplayFamily,
+            fontSize = 19.sp,
+            lineHeight = 24.sp,
+            color = WarmGold.copy(alpha = 0.92f),
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 9.dp)
+        )
+    }
+}
+
+/**
+ * 4-tab bottom navigation bar with lightweight offline XML vector icons,
+ * matching notlar_132462d9.png and destek__2__a565ef72.png.
+ */
+@Composable
+fun FilizBottomBar(
     selectedTab: AppTab,
     onSelectTab: (AppTab) -> Unit,
     modifier: Modifier = Modifier
@@ -189,32 +220,48 @@ fun TextOnlyBottomBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(60.dp),
+                .height(68.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
             AppTab.entries.forEach { tab ->
                 val isSelected = tab == selectedTab
+                val contentColor = if (isSelected) WarmGold else SlateMuted
+                val iconRes = when (tab) {
+                    AppTab.TODAY -> R.drawable.ic_tab_today
+                    AppTab.PROGRESS -> R.drawable.ic_tab_progress
+                    AppTab.NOTES -> R.drawable.ic_tab_notes
+                    AppTab.SUPPORT -> R.drawable.ic_tab_support
+                }
                 val interactionSource = remember { MutableInteractionSource() }
-                Box(
+                Column(
                     modifier = Modifier
                         .weight(1f)
-                        .height(56.dp)
+                        .height(64.dp)
                         .testTag("tab_${tab.name.lowercase()}")
                         .clickable(
                             interactionSource = interactionSource,
                             indication = null,
                             onClick = { onSelectTab(tab) }
                         ),
-                    contentAlignment = Alignment.Center
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
+                    Icon(
+                        painter = painterResource(id = iconRes),
+                        contentDescription = tab.label,
+                        tint = contentColor,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
                     Text(
                         text = tab.label,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 15.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
                         ),
-                        color = if (isSelected) WarmGold else SlateMuted
+                        color = contentColor,
+                        maxLines = 1
                     )
                 }
             }
@@ -224,17 +271,23 @@ fun TextOnlyBottomBar(
 
 /**
  * Radial tick progress ring capped at max 90 ticks, clockwise from 12 o'clock.
- * Exceeding goalDays stays safely clamped at 100% gold filled.
+ * Unit vectors are memoized per totalTicks so redraws are allocation-free.
  */
 @Composable
 fun RadialTickRing(
     currentStreak: Int,
     goalDays: Int,
     modifier: Modifier = Modifier,
-    size: Dp = 288.dp
+    size: Dp = 282.dp
 ) {
     val totalTicks = StreakEngine.ringTickCount(goalDays)
     val filledTicks = StreakEngine.filledTickCount(currentStreak, goalDays)
+    val unitVectors = remember(totalTicks) {
+        Array(totalTicks) { i ->
+            val angleRad = (-90.0 + (360.0 / totalTicks) * i) * (PI / 180.0)
+            cos(angleRad).toFloat() to sin(angleRad).toFloat()
+        }
+    }
 
     Box(
         modifier = modifier.size(size),
@@ -248,11 +301,7 @@ fun RadialTickRing(
             val strokeWidth = 2.6.dp.toPx()
 
             for (i in 0 until totalTicks) {
-                val angleDeg = -90.0 + (360.0 / totalTicks) * i
-                val angleRad = angleDeg * (PI / 180.0)
-                val cosA = cos(angleRad).toFloat()
-                val sinA = sin(angleRad).toFloat()
-
+                val (cosA, sinA) = unitVectors[i]
                 val start = Offset(
                     x = center.x + innerRadius * cosA,
                     y = center.y + innerRadius * sinA
@@ -262,9 +311,8 @@ fun RadialTickRing(
                     y = center.y + outerRadius * sinA
                 )
 
-                val color = if (i < filledTicks) WarmGold else SlateTickInactive
                 drawLine(
-                    color = color,
+                    color = if (i < filledTicks) WarmGold else SlateTickInactive,
                     start = start,
                     end = end,
                     strokeWidth = strokeWidth,
@@ -302,24 +350,27 @@ fun RadialTickRing(
 }
 
 private enum class BreathPhase(val label: String, val durationSeconds: Int, val targetScale: Float) {
-    INHALE("Nefes al", 4, 1.06f),
-    HOLD("Tut", 4, 1.06f),
-    EXHALE("Nefes ver", 6, 0.88f)
+    INHALE("Nefes al", 4, 1.07f),
+    HOLD("Tut", 4, 1.07f),
+    EXHALE("Nefes ver", 4, 0.88f)
 }
 
 /**
- * Interactive 4-4-6 calming breathing circle matching destek_07384d88.png.
- * Automatically stops and resets when [isActive] becomes false (leaving tab or ON_STOP).
+ * Isolated leaf composable for the 4-4-4 calming breathing ring matching destek__2__a565ef72.png.
+ * Uses hardware-accelerated graphicsLayer scaling and stops cleanly when [isActive] becomes false.
+ * Fires [onCycleCompleted] when a full inhale-hold-exhale cycle finishes.
  */
 @Composable
 fun BreathingCircle(
     isActive: Boolean,
     autoStartToken: Long,
+    onCycleCompleted: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var running by remember { mutableStateOf(true) }
     var phase by remember { mutableStateOf(BreathPhase.INHALE) }
     var secondsLeft by remember { mutableIntStateOf(BreathPhase.INHALE.durationSeconds) }
+    val latestOnCycleCompleted by rememberUpdatedState(onCycleCompleted)
 
     LaunchedEffect(autoStartToken) {
         if (autoStartToken > 0L) {
@@ -340,12 +391,19 @@ fun BreathingCircle(
                 secondsLeft = s
                 delay(1000L)
             }
+            if (currentPhase == BreathPhase.EXHALE) {
+                latestOnCycleCompleted()
+            }
             idx = (idx + 1) % cycle.size
         }
     }
 
     val targetScale = if (isActive && running) phase.targetScale else 1f
-    val animDuration = if (phase == BreathPhase.EXHALE) 4500 else if (phase == BreathPhase.INHALE) 3500 else 500
+    val animDuration = when (phase) {
+        BreathPhase.INHALE -> 3800
+        BreathPhase.EXHALE -> 3800
+        BreathPhase.HOLD -> 400
+    }
     val scale by animateFloatAsState(
         targetValue = targetScale,
         animationSpec = tween(durationMillis = animDuration, easing = FastOutSlowInEasing),
@@ -354,7 +412,7 @@ fun BreathingCircle(
 
     Box(
         modifier = modifier
-            .size(216.dp)
+            .size(220.dp)
             .clip(CircleShape)
             .testTag("breathing_circle")
             .clickable {
@@ -366,19 +424,24 @@ fun BreathingCircle(
             },
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+        ) {
             val maxR = size.minDimension / 2f
             val center = Offset(size.width / 2f, size.height / 2f)
-            // Soft navy halo
             drawCircle(
                 color = NavyHalo.copy(alpha = 0.72f),
-                radius = maxR * 0.94f * scale.coerceAtMost(1.06f),
+                radius = maxR * 0.90f,
                 center = center
             )
-            // Thin warm gold stroke ring
             drawCircle(
                 color = WarmGold,
-                radius = maxR * 0.77f * scale,
+                radius = maxR * 0.74f,
                 center = center,
                 style = Stroke(width = 1.6.dp.toPx())
             )
@@ -405,7 +468,7 @@ fun BreathingCircle(
 }
 
 /**
- * Minimalist navy/gold/cream vector emblem for badges matching the app's sprout/tick motif.
+ * Minimalist navy/gold/cream vector emblem for badges matching the app's sprout/wave motif.
  */
 @Composable
 fun BadgeEmblem(
@@ -436,7 +499,6 @@ fun BadgeEmblem(
             )
 
             if (category == BadgeCategory.STREAK) {
-                // Minimalist sprout
                 drawLine(
                     color = accent,
                     start = Offset(c.x, c.y + r * 0.42f),
@@ -459,7 +521,6 @@ fun BadgeEmblem(
                 drawPath(leftLeaf, color = accent)
                 drawPath(rightLeaf, color = leafRight)
             } else {
-                // Minimalist wave motif for urge mastery
                 val wave = Path().apply {
                     moveTo(c.x - r * 0.46f, c.y + r * 0.08f)
                     quadraticTo(c.x - r * 0.22f, c.y - r * 0.32f, c.x, c.y + r * 0.04f)

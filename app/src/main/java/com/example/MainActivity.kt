@@ -46,31 +46,35 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.data.NoFapRepository
+import com.example.data.FilizRepository
 import com.example.data.attemptSilentAutoSignIn
 import com.example.data.signOutUser
+import com.example.domain.NoteItem
 import com.example.domain.UserProgress
 import com.example.reminders.ReminderScheduler
 import com.example.ui.AppTab
-import com.example.ui.NoFapViewModel
+import com.example.ui.FilizViewModel
 import com.example.ui.ProgressUiState
 import com.example.ui.components.BadgeCelebrationDialog
 import com.example.ui.components.BadgesAndPhasesModal
 import com.example.ui.components.BedtimeReminderDialog
 import com.example.ui.components.DeleteAccountConfirmDialog
+import com.example.ui.components.FilizBottomBar
 import com.example.ui.components.GoalDaysDialog
 import com.example.ui.components.IntentionEditorDialog
-import com.example.ui.components.RelapseConfirmDialog
-import com.example.ui.components.TextOnlyBottomBar
-import com.example.ui.components.TrustedContactDialog
+import com.example.ui.components.NoteDeleteConfirmDialog
+import com.example.ui.components.NoteEditorBottomSheet
+import com.example.ui.components.ResetConfirmDialog
+import com.example.ui.components.SetStartDayBottomSheet
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.NotesScreen
 import com.example.ui.screens.ProgressScreen
 import com.example.ui.screens.SupportScreen
 import com.example.ui.screens.TodayScreen
 import com.example.ui.theme.CreamText
+import com.example.ui.theme.FilizTheme
 import com.example.ui.theme.NavyBackground
 import com.example.ui.theme.NavyCard
-import com.example.ui.theme.NoFapTheme
 import com.example.ui.theme.SlateMuted
 import com.example.ui.theme.WarmGold
 import com.google.firebase.Firebase
@@ -85,15 +89,15 @@ class MainActivity : ComponentActivity() {
         ReminderScheduler.ensureNotificationChannel(applicationContext)
 
         setContent {
-            NoFapTheme {
-                NoFapAppRoot()
+            FilizTheme {
+                FilizAppRoot()
             }
         }
     }
 }
 
 @Composable
-private fun NoFapAppRoot() {
+private fun FilizAppRoot() {
     val context = LocalContext.current
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
@@ -146,13 +150,13 @@ private fun AuthenticatedMainShell(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val vm: NoFapViewModel = viewModel(
+    val vm: FilizViewModel = viewModel(
         key = userId,
         factory = viewModelFactory {
             initializer {
-                NoFapViewModel(
+                FilizViewModel(
                     userId = userId,
-                    repository = NoFapRepository(appContext),
+                    repository = FilizRepository(appContext),
                     appContext = appContext
                 )
             }
@@ -161,6 +165,7 @@ private fun AuthenticatedMainShell(
 
     val shellState by vm.shellState.collectAsStateWithLifecycle()
     val progressState by vm.progressState.collectAsStateWithLifecycle()
+    val notesState by vm.notesState.collectAsStateWithLifecycle()
 
     // Lifecycle observer: refresh local date on ON_RESUME & pause breathing circle on ON_STOP
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -182,14 +187,18 @@ private fun AuthenticatedMainShell(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Dialog states
+    // Dialog & bottom sheet states
     var showIntentionDialog by remember { mutableStateOf(false) }
+    var showSetStartDaySheet by remember { mutableStateOf(false) }
+    var showResetDialog by remember { mutableStateOf(false) }
+    var resetIncludesNote by remember { mutableStateOf(false) }
     var showBadgesModal by remember { mutableStateOf(false) }
     var showReminderDialog by remember { mutableStateOf(false) }
     var showGoalDialog by remember { mutableStateOf(false) }
-    var showContactDialog by remember { mutableStateOf(false) }
-    var showRelapseDialog by remember { mutableStateOf(false) }
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
+    var showNoteEditor by remember { mutableStateOf(false) }
+    var editingNote by remember { mutableStateOf<NoteItem?>(null) }
+    var notePendingDelete by remember { mutableStateOf<NoteItem?>(null) }
 
     // Android 13+ POST_NOTIFICATIONS runtime flow when enabling bedtime reminder
     var pendingReminderTime by remember { mutableStateOf<String?>(null) }
@@ -199,11 +208,8 @@ private fun AuthenticatedMainShell(
         val pending = pendingReminderTime
         pendingReminderTime = null
         if (pending != null) {
-            if (granted) {
-                vm.updateBedtimeReminder(pending)
-            } else {
-                // Save time preference cleanly while informing user notifications are disabled
-                vm.updateBedtimeReminder(pending)
+            vm.updateBedtimeReminder(pending)
+            if (!granted) {
                 vm.showMessage("Bildirim izni verilmedi; hatırlatıcıyı Ayarlar'dan etkinleştirebilirsin.")
             }
         }
@@ -267,7 +273,7 @@ private fun AuthenticatedMainShell(
             }
         },
         bottomBar = {
-            TextOnlyBottomBar(
+            FilizBottomBar(
                 selectedTab = shellState.selectedTab,
                 onSelectTab = vm::selectTab
             )
@@ -287,6 +293,7 @@ private fun AuthenticatedMainShell(
                         modifier = Modifier.align(Alignment.Center)
                     )
                 }
+
                 is ProgressUiState.Error -> {
                     Text(
                         text = state.message,
@@ -297,15 +304,23 @@ private fun AuthenticatedMainShell(
                             .padding(horizontal = 32.dp)
                     )
                 }
+
                 is ProgressUiState.Success -> {
                     val progress: UserProgress = state.progress
-                    val peakWindow = vm.peakUrgeWindow(progress)
+                    val peakWindow = remember(progress.urgeTimestamps) {
+                        vm.peakUrgeWindow(progress)
+                    }
 
                     when (shellState.selectedTab) {
                         AppTab.TODAY -> TodayScreen(
                             progress = progress,
                             today = shellState.today,
                             currentHour = shellState.currentHour,
+                            onEditDayClick = { showSetStartDaySheet = true },
+                            onResetClick = {
+                                resetIncludesNote = false
+                                showResetDialog = true
+                            },
                             onEditIntentionClick = { showIntentionDialog = true },
                             onOpenBadgesModal = { showBadgesModal = true },
                             onCheckInToday = vm::checkInToday,
@@ -320,23 +335,37 @@ private fun AuthenticatedMainShell(
                             onOpenReminderDialog = { showReminderDialog = true },
                             onDisableReminder = { vm.updateBedtimeReminder(null) },
                             onOpenGoalDialog = { showGoalDialog = true },
-                            onOpenContactDialog = { showContactDialog = true },
-                            onOpenRelapseDialog = { showRelapseDialog = true },
+                            onOpenRelapseDialog = {
+                                resetIncludesNote = true
+                                showResetDialog = true
+                            },
                             onOpenBadgesModal = { showBadgesModal = true },
                             onSignOutClick = {
                                 scope.launch {
+                                    ReminderScheduler.cancelReminder(appContext)
                                     signOutUser(credentialManager)
                                 }
                             },
                             onOpenDeleteAccountDialog = { showDeleteAccountDialog = true }
                         )
 
+                        AppTab.NOTES -> NotesScreen(
+                            notesState = notesState,
+                            onAddNoteClick = {
+                                editingNote = null
+                                showNoteEditor = true
+                            },
+                            onNoteClick = { note ->
+                                editingNote = note
+                                showNoteEditor = true
+                            }
+                        )
+
                         AppTab.SUPPORT -> SupportScreen(
-                            progress = progress,
                             isBreathingActive = isAppResumed && shellState.selectedTab == AppTab.SUPPORT,
                             breathingAutoStartToken = shellState.breathingAutoStartToken,
-                            onOvercomeUrge = vm::overcomeUrge,
-                            onOpenContactDialog = { showContactDialog = true },
+                            onBreathingCycleCompleted = vm::onBreathingCycleCompleted,
+                            onOpenDeleteAccountDialog = { showDeleteAccountDialog = true },
                             onShowMessage = vm::showMessage
                         )
                     }
@@ -352,6 +381,24 @@ private fun AuthenticatedMainShell(
                         }
                     }
 
+                    if (showSetStartDaySheet) {
+                        SetStartDayBottomSheet(
+                            initialDays = progress.currentStreak,
+                            today = shellState.today,
+                            onConfirmDays = vm::setManualStartDay,
+                            onDismiss = { showSetStartDaySheet = false }
+                        )
+                    }
+
+                    if (showResetDialog) {
+                        ResetConfirmDialog(
+                            currentStreak = progress.currentStreak,
+                            includeOptionalNote = resetIncludesNote,
+                            onConfirm = { note -> vm.resetStreakToday(note) },
+                            onDismiss = { showResetDialog = false }
+                        )
+                    }
+
                     if (showIntentionDialog) {
                         val initial = if (progress.intentionDate == shellState.today.toString()) {
                             progress.dailyIntention
@@ -362,6 +409,25 @@ private fun AuthenticatedMainShell(
                             initialText = initial,
                             onSave = vm::saveIntention,
                             onDismiss = { showIntentionDialog = false }
+                        )
+                    }
+
+                    if (showNoteEditor) {
+                        NoteEditorBottomSheet(
+                            editingNote = editingNote,
+                            onSave = vm::saveNote,
+                            onRequestDelete = { note ->
+                                showNoteEditor = false
+                                notePendingDelete = note
+                            },
+                            onDismiss = { showNoteEditor = false }
+                        )
+                    }
+
+                    notePendingDelete?.let { pending ->
+                        NoteDeleteConfirmDialog(
+                            onConfirm = { vm.deleteNote(pending.id) },
+                            onDismiss = { notePendingDelete = null }
                         )
                     }
 
@@ -387,23 +453,6 @@ private fun AuthenticatedMainShell(
                             currentGoal = progress.goalDays,
                             onSave = vm::updateGoalDays,
                             onDismiss = { showGoalDialog = false }
-                        )
-                    }
-
-                    if (showContactDialog) {
-                        TrustedContactDialog(
-                            initialName = progress.trustedContactName,
-                            initialPhone = progress.trustedContactPhone,
-                            onSave = vm::updateTrustedContact,
-                            onDismiss = { showContactDialog = false }
-                        )
-                    }
-
-                    if (showRelapseDialog) {
-                        RelapseConfirmDialog(
-                            currentStreak = progress.currentStreak,
-                            onConfirm = vm::recordRelapse,
-                            onDismiss = { showRelapseDialog = false }
                         )
                     }
 

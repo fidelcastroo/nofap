@@ -3,6 +3,8 @@ package com.example.data
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -26,10 +28,25 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.UnknownHostException
 
+class ReauthMismatchException(message: String) : IllegalStateException(message)
+
 tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+fun hasActiveNetwork(context: Context): Boolean {
+    return try {
+        val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    } catch (_: Exception) {
+        false
+    }
 }
 
 /**
@@ -122,7 +139,8 @@ suspend fun attemptSilentAutoSignIn(
 }
 
 /**
- * Re-authenticates current Firebase user using Credential Manager Google Sign-In before destructive account deletion.
+ * Re-authenticates current Firebase user using Credential Manager Google Sign-In
+ * and verifies that the chosen account matches the active user's email & UID.
  */
 suspend fun reauthenticateWithGoogle(
     context: Context,
@@ -130,6 +148,8 @@ suspend fun reauthenticateWithGoogle(
 ): Result<Unit> {
     val user = Firebase.auth.currentUser
         ?: return Result.failure(IllegalStateException("Aktif oturum bulunamadı."))
+    val expectedUid = user.uid
+    val expectedEmail = user.email?.lowercase()
     val activity = context.findActivity()
         ?: return Result.failure(IllegalStateException("Yeniden doğrulama penceresi açılamadı."))
     val webClientId = try {
@@ -146,8 +166,21 @@ suspend fun reauthenticateWithGoogle(
     return try {
         val credential = credentialManager.getCredential(activity, request).credential
         if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-            val idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
-            user.reauthenticate(GoogleAuthProvider.getCredential(idToken, null)).await()
+            val googleCred = GoogleIdTokenCredential.createFrom(credential.data)
+            val chosenEmail = googleCred.id.lowercase()
+            if (!expectedEmail.isNullOrBlank() && chosenEmail != expectedEmail) {
+                return Result.failure(
+                    ReauthMismatchException("Farklı bir Google hesabı seçildi. Lütfen aktif hesabınla doğrula.")
+                )
+            }
+            val result = user.reauthenticateAndRetrieveData(
+                GoogleAuthProvider.getCredential(googleCred.idToken, null)
+            ).await()
+            if (result.user?.uid != expectedUid) {
+                return Result.failure(
+                    ReauthMismatchException("Hesap eşleşmediği için silme işlemi iptal edildi.")
+                )
+            }
             Result.success(Unit)
         } else {
             Result.failure(IllegalStateException("Beklenmeyen kimlik doğrulama türü."))

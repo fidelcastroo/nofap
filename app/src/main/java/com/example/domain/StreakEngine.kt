@@ -3,10 +3,19 @@ package com.example.domain
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.TextStyle
+import java.util.Locale
+
+data class ManualDayResult(
+    val progress: UserProgress,
+    val newlyUnlockedBadges: List<BadgeDefinition>,
+    val startDate: LocalDate
+)
 
 object StreakEngine {
 
     const val MAX_RING_TICKS = 90
+    private val TurkishLocale: Locale = Locale.forLanguageTag("tr-TR")
 
     fun today(zoneId: ZoneId = ZoneId.systemDefault()): LocalDate = LocalDate.now(zoneId)
 
@@ -20,6 +29,26 @@ object StreakEngine {
         in 12..17 -> "İyi günler"
         in 18..21 -> "İyi akşamlar"
         else -> "İyi geceler"
+    }
+
+    fun formatTurkishDayMonth(date: LocalDate): String {
+        val month = date.month.getDisplayName(TextStyle.FULL, TurkishLocale)
+            .replaceFirstChar { it.titlecase(TurkishLocale) }
+        return "${date.dayOfMonth} $month"
+    }
+
+    fun formatTurkishFullDate(date: LocalDate): String {
+        val month = date.month.getDisplayName(TextStyle.FULL, TurkishLocale)
+            .replaceFirstChar { it.titlecase(TurkishLocale) }
+        return "${date.dayOfMonth} $month ${date.year}"
+    }
+
+    fun formatIsoToTurkishDayMonth(isoDate: String): String {
+        return try {
+            formatTurkishDayMonth(LocalDate.parse(isoDate))
+        } catch (_: Exception) {
+            isoDate
+        }
     }
 
     /**
@@ -85,6 +114,115 @@ object StreakEngine {
             prev = date
         }
         return best
+    }
+
+    /**
+     * Resets the active streak today while preserving past calendar history, longestStreak, and badges.
+     * Removes today from cleanDates so the UI and Firestore stay completely consistent.
+     */
+    fun applyReset(
+        progress: UserProgress,
+        note: String = "",
+        today: LocalDate = today(),
+        nowMs: Long = System.currentTimeMillis()
+    ): UserProgress {
+        val todayIso = today.toString()
+        val cleanNote = note.trim().take(UserProgress.MAX_RELAPSE_NOTE_LENGTH)
+        val entry = RelapseEntry(
+            date = todayIso,
+            timestamp = nowMs,
+            note = cleanNote,
+            previousStreak = progress.currentStreak.toLong()
+        )
+        return progress.copy(
+            cleanDates = progress.cleanDates.filterNot { it == todayIso },
+            relapseDates = (progress.relapseDates + todayIso).distinct().sorted(),
+            streakResetAt = nowMs,
+            relapseHistory = (progress.relapseHistory + entry).takeLast(UserProgress.MAX_RELAPSE_HISTORY),
+            currentStreak = 0,
+            longestStreak = progress.longestStreak
+        )
+    }
+
+    /**
+     * Sets the active streak to exactly [selectedDays] (clamped 0..3650).
+     * Backfills [today - N .. today - 1] so today's check-in button remains ready,
+     * clears streakResetAt and overlapping relapseDates in [today - N .. today],
+     * breaks the contiguous run right before (today - N - 1) so older calendar days
+     * don't inflate the chosen count, updates longestStreak, and unlocks milestone badges.
+     */
+    fun applyManualStartDay(
+        progress: UserProgress,
+        selectedDays: Int,
+        today: LocalDate = today(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): ManualDayResult {
+        val safeDays = selectedDays.coerceIn(0, UserProgress.MAX_MANUAL_DAYS)
+        val startDate = today.minusDays(safeDays.toLong())
+        val todayIso = today.toString()
+        val boundaryIso = today.minusDays(safeDays.toLong() + 1L).toString()
+
+        val backfillSet = HashSet<String>(safeDays)
+        for (i in 1L..safeDays.toLong()) {
+            backfillSet.add(today.minusDays(i).toString())
+        }
+
+        val updatedClean = progress.cleanDates
+            .filterNot { it == todayIso || it == boundaryIso }
+            .toMutableSet()
+            .apply { addAll(backfillSet) }
+            .toList()
+            .sorted()
+            .takeLast(UserProgress.MAX_CLEAN_DATES)
+
+        val updatedRelapses = progress.relapseDates.filterNot { raw ->
+            val parsed = try {
+                LocalDate.parse(raw)
+            } catch (_: Exception) {
+                null
+            }
+            parsed != null && !parsed.isBefore(startDate) && !parsed.isAfter(today)
+        }
+
+        val computedCurrent = calculateCurrentStreak(
+            cleanDates = updatedClean,
+            relapseDates = updatedRelapses,
+            streakResetAt = null,
+            today = today,
+            zoneId = zoneId
+        )
+        val computedLongest = maxOf(
+            progress.longestStreak,
+            safeDays,
+            calculateLongestStreak(
+                cleanDates = updatedClean,
+                relapseDates = updatedRelapses,
+                existingLongest = progress.longestStreak,
+                streakResetAt = null,
+                today = today,
+                zoneId = zoneId
+            )
+        )
+
+        val (updatedBadges, newlyUnlocked) = BadgesAndPhases.evaluateNewBadges(
+            currentStreak = computedCurrent,
+            urgesOvercomeCount = progress.urgesOvercomeCount,
+            existingUnlocked = progress.unlockedBadges,
+            todayIso = todayIso
+        )
+
+        return ManualDayResult(
+            progress = progress.copy(
+                cleanDates = updatedClean,
+                relapseDates = updatedRelapses,
+                streakResetAt = null,
+                currentStreak = computedCurrent,
+                longestStreak = computedLongest,
+                unlockedBadges = updatedBadges
+            ),
+            newlyUnlockedBadges = newlyUnlocked,
+            startDate = startDate
+        )
     }
 
     fun isRelapsedOnDate(

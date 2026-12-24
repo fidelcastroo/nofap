@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "NoFap Tracker"
+rootProject.name = "Filiz"
 
 include(":app")

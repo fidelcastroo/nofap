@@ -11,7 +11,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 
-private val NoFapColorScheme = darkColorScheme(
+private val FilizColorScheme = darkColorScheme(
     primary = WarmGold,
     onPrimary = NavyBackground,
     primaryContainer = WarmGoldDim,
@@ -36,7 +36,7 @@ private val NoFapColorScheme = darkColorScheme(
     onErrorContainer = MutedError
 )
 
-private val NoFapShapes = Shapes(
+private val FilizShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(18.dp),
     large = RoundedCornerShape(24.dp),
@@ -44,7 +44,7 @@ private val NoFapShapes = Shapes(
 )
 
 @Composable
-fun NoFapTheme(content: @Composable () -> Unit) {
+fun FilizTheme(content: @Composable () -> Unit) {
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
@@ -58,9 +58,9 @@ fun NoFapTheme(content: @Composable () -> Unit) {
     }
 
     MaterialTheme(
-        colorScheme = NoFapColorScheme,
+        colorScheme = FilizColorScheme,
         typography = AppTypography,
-        shapes = NoFapShapes,
+        shapes = FilizShapes,
         content = content
     )
 }

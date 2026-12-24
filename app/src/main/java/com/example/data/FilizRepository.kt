@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import com.example.R
+import com.example.domain.NoteItem
 import com.example.domain.UserProgress
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -9,6 +10,8 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.persistentCacheSettings
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -19,7 +22,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
-class NoFapRepository(private val db: FirebaseFirestore) {
+class FilizRepository(private val db: FirebaseFirestore) {
 
     constructor(context: Context) : this(createConfiguredFirestore(context))
 
@@ -62,6 +65,38 @@ class NoFapRepository(private val db: FirebaseFirestore) {
         )
     }
 
+    fun observeNotes(expectedUserId: String): Flow<List<NoteItem>> = flow {
+        val uid = expectedUserId.takeIf { it.isNotBlank() } ?: requireUserId()
+        val path = "users/$uid/notes"
+        val query = db.collection("users").document(uid)
+            .collection("notes")
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+
+        emitAll(
+            query.snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        doc.toObject(
+                            NoteItem::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )?.copy(id = doc.id)
+                    }.sortedByDescending { it.sortKeyMillis }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) {
+                        throw error
+                    }
+                    if (auth.currentUser?.uid == uid) {
+                        handleFirestoreError(firestoreError ?: error, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
     suspend fun ensureUserDocument(userId: String): Result<Unit> {
         val path = "users/$userId"
         return try {
@@ -97,11 +132,64 @@ class NoFapRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun deleteUserDocument(userId: String): Result<Unit> {
+    suspend fun saveNote(note: NoteItem): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/notes"
+        return try {
+            val uid = requireUserId()
+            val col = db.collection("users").document(uid).collection("notes")
+            if (note.id.isBlank()) {
+                val newRef = col.document()
+                path = "users/$uid/notes/${newRef.id}"
+                newRef.set(note.toCreatePayload()).await()
+            } else {
+                path = "users/$uid/notes/${note.id}"
+                col.document(note.id).update(note.toUpdatePayload()).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteNote(noteId: String): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/notes/$noteId"
+        return try {
+            val uid = requireUserId()
+            path = "users/$uid/notes/$noteId"
+            db.collection("users").document(uid)
+                .collection("notes").document(noteId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Server-verified deletion of all user subcollection documents (chunked batches of 400)
+     * followed by the parent users/{uid} document. Must be awaited before FirebaseUser.delete().
+     */
+    suspend fun deleteAllUserData(userId: String): Result<Unit> {
         val path = "users/$userId"
         return try {
             val uid = userId.takeIf { it.isNotBlank() } ?: requireUserId()
-            db.collection("users").document(uid).delete().await()
+            val userDocRef = db.collection("users").document(uid)
+            val notesSnapshot = userDocRef.collection("notes").get(Source.SERVER).await()
+
+            notesSnapshot.documents.chunked(DELETE_BATCH_LIMIT).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { doc -> batch.delete(doc.reference) }
+                batch.commit().await()
+            }
+
+            userDocRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -112,6 +200,8 @@ class NoFapRepository(private val db: FirebaseFirestore) {
     }
 
     companion object {
+        private const val DELETE_BATCH_LIMIT = 400
+
         @Volatile
         private var cachedDb: FirebaseFirestore? = null
 
@@ -125,7 +215,7 @@ class NoFapRepository(private val db: FirebaseFirestore) {
                     val settings = FirebaseFirestoreSettings.Builder()
                         .setLocalCacheSettings(
                             persistentCacheSettings {
-                                // Default 100 MB persistent local cache for offline continuity
+                                // Persistent offline cache per process
                             }
                         )
                         .build()

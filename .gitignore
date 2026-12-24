@@ -26,3 +26,5 @@ debug.keystore.base64
 firestore-debug.log
 firebase-debug.log
 node_modules/
+.build-outputs/
+.aistudio/

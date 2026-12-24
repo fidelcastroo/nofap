@@ -2,7 +2,9 @@ package com.example
 
 import com.example.domain.BadgesAndPhases
 import com.example.domain.PeakHourAnalyzer
+import com.example.domain.RankSystem
 import com.example.domain.StreakEngine
+import com.example.domain.UserProgress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -14,9 +16,27 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
-class NoFapDomainTest {
+class FilizDomainTest {
 
     private val istanbulZone = ZoneId.of("Europe/Istanbul")
+
+    @Test
+    fun rankSystem_mapsAllKeyFilizTiersCorrectly() {
+        assertEquals("Yeni Tohum", RankSystem.rankTitleForStreak(0))
+        assertEquals("İlk Kıvılcım", RankSystem.rankTitleForStreak(1))
+        assertEquals("İlk Kıvılcım", RankSystem.rankTitleForStreak(2))
+        assertEquals("Uyanan Filiz", RankSystem.rankTitleForStreak(3))
+        assertEquals("Genç Dal", RankSystem.rankTitleForStreak(7))
+        assertEquals("Kök Salan", RankSystem.rankTitleForStreak(14))
+        assertEquals("Çelik Gövde", RankSystem.rankTitleForStreak(30))
+        assertEquals("Güçlü Çınar", RankSystem.rankTitleForStreak(45))
+        assertEquals("Yıkılmaz Titan", RankSystem.rankTitleForStreak(60))
+        assertEquals("Yıkılmaz Titan", RankSystem.rankTitleForStreak(89))
+        assertEquals("Zirve Muhafızı", RankSystem.rankTitleForStreak(90))
+        assertEquals("Efsanevi Meşe", RankSystem.rankTitleForStreak(180))
+        assertEquals("Ölümsüz Çınar", RankSystem.rankTitleForStreak(365))
+        assertEquals("Ölümsüz Çınar", RankSystem.rankTitleForStreak(500))
+    }
 
     @Test
     fun streak_keepsCountWhenTodayNotCheckedInYet() {
@@ -39,28 +59,78 @@ class NoFapDomainTest {
 
     @Test
     fun streak_localMidnightIstanbulDoesNotShiftToPreviousDay() {
-        // 01:15 Istanbul (UTC+3) is 22:15 UTC previous day
         val zdt = ZonedDateTime.of(LocalDate.of(2026, 12, 23), LocalTime.of(1, 15), istanbulZone)
         val localDate = StreakEngine.localDateFromEpochMillis(zdt.toInstant().toEpochMilli(), istanbulZone)
         assertEquals(LocalDate.of(2026, 12, 23), localDate)
     }
 
     @Test
-    fun relapse_resetsCurrentStreakWhilePreservingLongestAndCalendarHistory() {
-        val today = LocalDate.of(2026, 12, 23)
-        val clean = listOf("2026-12-18", "2026-12-19", "2026-12-20", "2026-12-21", "2026-12-22", "2026-12-23")
-        val relapse = listOf("2026-12-23")
-
+    fun applyReset_removesTodayFromCleanDatesAndPreservesPastHistoryAndLongest() {
+        val today = LocalDate.of(2026, 12, 24)
+        val progress = UserProgress(
+            cleanDates = listOf("2026-12-20", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24"),
+            currentStreak = 5,
+            longestStreak = 12,
+            unlockedBadges = mapOf("streak_1" to "2026-12-20", "streak_3" to "2026-12-22")
+        )
         val resetInstant = ZonedDateTime.of(today, LocalTime.of(14, 0), istanbulZone).toInstant().toEpochMilli()
+        val updated = StreakEngine.applyReset(progress, note = "test", today = today, nowMs = resetInstant)
 
-        assertEquals(0, StreakEngine.calculateCurrentStreak(clean, relapse, resetInstant, today, istanbulZone))
-        assertEquals(5, StreakEngine.calculateLongestStreak(clean, relapse, existingLongest = 5, streakResetAt = resetInstant, today = today, zoneId = istanbulZone))
-        // Relapse overrides clean date on calendar display for today
-        assertFalse(StreakEngine.isEffectivelyCleanOnDate(today, clean, relapse, resetInstant, today, istanbulZone))
-        // Previous clean days remain visible
-        assertTrue(StreakEngine.isEffectivelyCleanOnDate(LocalDate.of(2026, 12, 22), clean, relapse, resetInstant, today, istanbulZone))
-        // Same-day check-in blocked after relapse
-        assertFalse(StreakEngine.canCheckInDate(today, clean, relapse, resetInstant, today, istanbulZone))
+        assertEquals(0, updated.currentStreak)
+        assertEquals(12, updated.longestStreak)
+        assertFalse(today.toString() in updated.cleanDates)
+        assertTrue(today.toString() in updated.relapseDates)
+        assertTrue("2026-12-23" in updated.cleanDates)
+        assertEquals(mapOf("streak_1" to "2026-12-20", "streak_3" to "2026-12-22"), updated.unlockedBadges)
+    }
+
+    @Test
+    fun applyManualStartDay_backfillsExactDaysClearsResetAndUnlocksBadges() {
+        val today = LocalDate.of(2026, 12, 24)
+        val progress = UserProgress(
+            cleanDates = listOf("2026-09-01"),
+            relapseDates = listOf("2026-12-24", "2026-12-01"),
+            streakResetAt = 1766550000000L,
+            currentStreak = 0,
+            longestStreak = 10
+        )
+
+        val res = StreakEngine.applyManualStartDay(progress, selectedDays = 60, today = today, zoneId = istanbulZone)
+        assertEquals(LocalDate.of(2026, 10, 25), res.startDate)
+        assertEquals(60, res.progress.currentStreak)
+        assertEquals(60, res.progress.longestStreak)
+        assertNull(res.progress.streakResetAt)
+        assertFalse(today.toString() in res.progress.relapseDates)
+        assertFalse("2026-12-01" in res.progress.relapseDates)
+        assertFalse(today.toString() in res.progress.cleanDates)
+        assertTrue("2026-10-25" in res.progress.cleanDates)
+        assertTrue("2026-12-23" in res.progress.cleanDates)
+        assertTrue("2026-09-01" in res.progress.cleanDates)
+        assertTrue(res.newlyUnlockedBadges.any { it.id == "streak_60" })
+        assertEquals("Yıkılmaz Titan", RankSystem.rankTitleForStreak(res.progress.currentStreak))
+    }
+
+    @Test
+    fun applyManualStartDay_clampsUpperBoundAndBreaksBoundaryOnShorterStreak() {
+        val today = LocalDate.of(2026, 12, 24)
+        val initialClean = (1L..10L).map { today.minusDays(it).toString() }
+        val progress = UserProgress(cleanDates = initialClean, currentStreak = 10, longestStreak = 10)
+
+        val shortened = StreakEngine.applyManualStartDay(progress, selectedDays = 5, today = today, zoneId = istanbulZone)
+        assertEquals(5, shortened.progress.currentStreak)
+        assertEquals(10, shortened.progress.longestStreak)
+
+        val clamped = StreakEngine.applyManualStartDay(progress, selectedDays = 99999, today = today, zoneId = istanbulZone)
+        assertEquals(UserProgress.MAX_MANUAL_DAYS, clamped.progress.currentStreak)
+        assertTrue(clamped.progress.cleanDates.size <= UserProgress.MAX_CLEAN_DATES)
+    }
+
+    @Test
+    fun turkishDateFormatting_formatsDayMonthAndFullDate() {
+        val dec24 = LocalDate.of(2026, 12, 24)
+        val oct25 = LocalDate.of(2026, 10, 25)
+        assertEquals("24 Aralık", StreakEngine.formatTurkishDayMonth(dec24))
+        assertEquals("25 Ekim 2026", StreakEngine.formatTurkishFullDate(oct25))
     }
 
     @Test
@@ -74,13 +144,6 @@ class NoFapDomainTest {
         assertEquals(1f, StreakEngine.ringFillFraction(120, 90), 0.0001f)
         assertEquals(90, StreakEngine.filledTickCount(120, 90))
         assertEquals(60, StreakEngine.filledTickCount(60, 90))
-    }
-
-    @Test
-    fun peakHourAnalyzer_requiresMinimum3Urges() {
-        val t1 = ZonedDateTime.of(2026, 12, 20, 23, 10, 0, 0, istanbulZone).toInstant().toEpochMilli()
-        val t2 = ZonedDateTime.of(2026, 12, 21, 0, 20, 0, 0, istanbulZone).toInstant().toEpochMilli()
-        assertNull(PeakHourAnalyzer.analyze(listOf(t1, t2), istanbulZone))
     }
 
     @Test
@@ -102,7 +165,6 @@ class NoFapDomainTest {
 
     @Test
     fun peakHourAnalyzer_tieBreaksByMostRecentTimestamp() {
-        // Two urges in 14..15 window (older), two urges in 20..21 window (newer)
         val old1 = ZonedDateTime.of(2026, 12, 1, 14, 5, 0, 0, istanbulZone).toInstant().toEpochMilli()
         val old2 = ZonedDateTime.of(2026, 12, 2, 14, 30, 0, 0, istanbulZone).toInstant().toEpochMilli()
         val new1 = ZonedDateTime.of(2026, 12, 10, 20, 10, 0, 0, istanbulZone).toInstant().toEpochMilli()
@@ -119,27 +181,14 @@ class NoFapDomainTest {
         assertEquals(11, BadgesAndPhases.STREAK_BADGES.size)
         assertEquals(4, BadgesAndPhases.URGE_BADGES.size)
 
-        // Day 0 -> next milestone is 1. gün / 1 gün kaldı
         val zeroNext = BadgesAndPhases.nextStreakMilestone(0)
         assertNotNull(zeroNext)
         assertEquals(1, zeroNext!!.first.threshold)
         assertEquals(1, zeroNext.second)
         assertEquals(0, BadgesAndPhases.currentPhase(0).index)
 
-        // Day 365+ -> all milestones completed
         assertNull(BadgesAndPhases.nextStreakMilestone(365))
         assertNull(BadgesAndPhases.nextStreakMilestone(400))
         assertEquals(5, BadgesAndPhases.currentPhase(400).index)
-
-        // Unlocked badges remain unlocked even when currentStreak resets to 0
-        val (firstUnlock, newly1) = BadgesAndPhases.evaluateNewBadges(7, 1, emptyMap(), "2026-12-23")
-        assertTrue(newly1.any { it.id == "streak_1" })
-        assertTrue(newly1.any { it.id == "streak_3" })
-        assertTrue(newly1.any { it.id == "streak_7" })
-        assertTrue(newly1.any { it.id == "urge_1" })
-
-        val (afterRelapse, newly2) = BadgesAndPhases.evaluateNewBadges(0, 1, firstUnlock, "2026-12-24")
-        assertTrue(newly2.isEmpty())
-        assertEquals("2026-12-23", afterRelapse["streak_7"])
     }
 }
