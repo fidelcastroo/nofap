@@ -104,7 +104,8 @@ class FilizRepository(private val db: FirebaseFirestore) {
             val docRef = db.collection("users").document(uid)
             val snap = docRef.get().await()
             if (!snap.exists()) {
-                docRef.set(UserProgress().toFirestorePayload()).await()
+                val nowMs = System.currentTimeMillis()
+                docRef.set(UserProgress(streakStartAt = nowMs).toFirestorePayload()).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -128,6 +129,33 @@ class FilizRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateFavoriteTips(favoriteTipIds: List<Int>): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
+        return try {
+            val uid = requireUserId()
+            path = "users/$uid"
+            val safe = favoriteTipIds
+                .filter { it in 0..UserProgress.MAX_TIP_ID }
+                .distinct()
+                .sorted()
+                .take(UserProgress.MAX_FAVORITE_TIPS)
+            db.collection("users").document(uid)
+                .update(
+                    mapOf(
+                        "favoriteTipIds" to safe,
+                        "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }

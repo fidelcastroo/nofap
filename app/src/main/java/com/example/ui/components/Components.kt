@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -49,6 +51,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -56,9 +59,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.BadgeCategory
+import com.example.domain.ElapsedDuration
 import com.example.domain.StreakEngine
 import com.example.ui.AppTab
 import com.example.ui.theme.CreamText
+import com.example.ui.theme.InterFamily
 import com.example.ui.theme.NavyBackground
 import com.example.ui.theme.NavyBorder
 import com.example.ui.theme.NavyCard
@@ -66,9 +71,11 @@ import com.example.ui.theme.NavyDivider
 import com.example.ui.theme.NavyHalo
 import com.example.ui.theme.PlayfairDisplayFamily
 import com.example.ui.theme.SlateMuted
+import com.example.ui.theme.SlateSubtle
 import com.example.ui.theme.SlateTickInactive
 import com.example.ui.theme.WarmGold
 import kotlinx.coroutines.delay
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -97,7 +104,7 @@ fun FilizCard(
         tonalElevation = 0.dp
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp),
+            modifier = Modifier.padding(horizontal = 22.dp, vertical = 18.dp),
             content = content
         )
     }
@@ -156,7 +163,7 @@ fun OutlinedPillButton(
         shape = RoundedCornerShape(30.dp),
         border = BorderStroke(1.dp, NavyBorder),
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = Color.Transparent,
+            containerColor = NavyCard.copy(alpha = 0.35f),
             contentColor = CreamText
         )
     ) {
@@ -172,15 +179,26 @@ fun OutlinedPillButton(
 }
 
 /**
- * Gold-bordered serif rank badge pill shown directly below the streak ring.
+ * Gold-bordered serif rank badge pill shown directly below the radial timer ring.
  */
 @Composable
 fun RankBadgePill(
     title: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
 ) {
     Surface(
-        modifier = modifier.testTag("rank_badge_pill"),
+        modifier = modifier
+            .testTag("rank_badge_pill")
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .clip(RoundedCornerShape(24.dp))
+                        .clickable(onClick = onClick)
+                } else {
+                    Modifier
+                }
+            ),
         shape = RoundedCornerShape(24.dp),
         color = NavyBackground,
         border = BorderStroke(1.dp, WarmGold.copy(alpha = 0.55f))
@@ -190,15 +208,14 @@ fun RankBadgePill(
             fontFamily = PlayfairDisplayFamily,
             fontSize = 19.sp,
             lineHeight = 24.sp,
-            color = WarmGold.copy(alpha = 0.92f),
+            color = WarmGold.copy(alpha = 0.94f),
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 9.dp)
         )
     }
 }
 
 /**
- * 4-tab bottom navigation bar with lightweight offline XML vector icons,
- * matching notlar_132462d9.png and destek__2__a565ef72.png.
+ * 4-tab bottom navigation bar with lightweight offline XML vector icons.
  */
 @Composable
 fun FilizBottomBar(
@@ -270,18 +287,21 @@ fun FilizBottomBar(
 }
 
 /**
- * Radial tick progress ring capped at max 90 ticks, clockwise from 12 o'clock.
- * Unit vectors are memoized per totalTicks so redraws are allocation-free.
+ * Outer radial tick progress ring matching temiz-gun-sayaci__1__db541921.png.
+ * Unit vectors are memoized per totalTicks. The 1-second timer runs inside the isolated
+ * [LiveStreakTimer] leaf composable so only the timer digits recompose every second.
  */
 @Composable
-fun RadialTickRing(
-    currentStreak: Int,
+fun LiveStreakTimerRing(
+    streakStartAt: Long,
+    elapsedDays: Int,
     goalDays: Int,
-    modifier: Modifier = Modifier,
-    size: Dp = 282.dp
+    isTimerActive: Boolean,
+    onElapsedDaysChanged: (Int) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val totalTicks = StreakEngine.ringTickCount(goalDays)
-    val filledTicks = StreakEngine.filledTickCount(currentStreak, goalDays)
+    val filledTicks = StreakEngine.filledTickCount(elapsedDays, goalDays)
     val unitVectors = remember(totalTicks) {
         Array(totalTicks) { i ->
             val angleRad = (-90.0 + (360.0 / totalTicks) * i) * (PI / 180.0)
@@ -289,63 +309,232 @@ fun RadialTickRing(
         }
     }
 
-    Box(
-        modifier = modifier.size(size),
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth(),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val canvasSize = this.size.minDimension
-            val center = Offset(this.size.width / 2f, this.size.height / 2f)
-            val outerRadius = canvasSize / 2f - 4.dp.toPx()
-            val innerRadius = outerRadius - 17.dp.toPx()
-            val strokeWidth = 2.6.dp.toPx()
+        val ringSize: Dp = minOf(maxWidth, 340.dp)
 
-            for (i in 0 until totalTicks) {
-                val (cosA, sinA) = unitVectors[i]
-                val start = Offset(
-                    x = center.x + innerRadius * cosA,
-                    y = center.y + innerRadius * sinA
-                )
-                val end = Offset(
-                    x = center.x + outerRadius * cosA,
-                    y = center.y + outerRadius * sinA
+        Box(
+            modifier = Modifier.size(ringSize),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val canvasSize = this.size.minDimension
+                val center = Offset(this.size.width / 2f, this.size.height / 2f)
+                val outerRadius = canvasSize / 2f - 2.dp.toPx()
+                val innerRadius = outerRadius - 17.dp.toPx()
+                val strokeWidth = 2.6.dp.toPx()
+
+                for (i in 0 until totalTicks) {
+                    val (cosA, sinA) = unitVectors[i]
+                    val start = Offset(
+                        x = center.x + innerRadius * cosA,
+                        y = center.y + innerRadius * sinA
+                    )
+                    val end = Offset(
+                        x = center.x + outerRadius * cosA,
+                        y = center.y + outerRadius * sinA
+                    )
+
+                    drawLine(
+                        color = if (i < filledTicks) WarmGold else SlateTickInactive,
+                        start = start,
+                        end = end,
+                        strokeWidth = strokeWidth,
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 26.dp)
+            ) {
+                Text(
+                    text = "Temiz geçen süre",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.2.sp
+                    ),
+                    color = WarmGold
                 )
 
-                drawLine(
-                    color = if (i < filledTicks) WarmGold else SlateTickInactive,
-                    start = start,
-                    end = end,
-                    strokeWidth = strokeWidth,
-                    cap = StrokeCap.Round
+                Spacer(modifier = Modifier.height(14.dp))
+
+                LiveStreakTimer(
+                    streakStartAt = streakStartAt,
+                    isActive = isTimerActive,
+                    onElapsedDaysChanged = onElapsedDaysChanged
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Box(
+                    modifier = Modifier
+                        .width(46.dp)
+                        .height(1.dp)
+                        .background(SlateTickInactive)
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = "$goalDays günlük hedef",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                    color = SlateMuted
                 )
             }
         }
+    }
+}
 
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = "$currentStreak",
-                fontFamily = PlayfairDisplayFamily,
-                fontSize = 86.sp,
-                lineHeight = 90.sp,
-                color = CreamText,
-                fontWeight = FontWeight.Normal
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = "gün temiz",
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Normal
-                ),
-                color = CreamText
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "$goalDays günlük hedef",
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
-                color = SlateMuted
-            )
+/**
+ * Isolated leaf composable that ticks once per second only while [isActive] is true.
+ * Always computes elapsed time directly from [streakStartAt] epoch millis — zero drift.
+ * Uses tabular numerals ("tnum") so digits never jitter horizontally.
+ */
+@Composable
+fun LiveStreakTimer(
+    streakStartAt: Long,
+    isActive: Boolean,
+    onElapsedDaysChanged: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var elapsed by remember(streakStartAt) {
+        mutableStateOf(StreakEngine.elapsedFromStart(streakStartAt))
+    }
+    val latestOnDayChanged by rememberUpdatedState(onElapsedDaysChanged)
+    var lastReportedDays by remember(streakStartAt) { mutableIntStateOf(elapsed.days) }
+
+    LaunchedEffect(streakStartAt, isActive) {
+        val immediate = StreakEngine.elapsedFromStart(streakStartAt)
+        elapsed = immediate
+        if (immediate.days != lastReportedDays) {
+            lastReportedDays = immediate.days
+            latestOnDayChanged(immediate.days)
         }
+        if (!isActive) return@LaunchedEffect
+        while (true) {
+            val now = System.currentTimeMillis()
+            val millisIntoSecond = (now - streakStartAt).coerceAtLeast(0L) % 1000L
+            val nextDelay = (1000L - millisIntoSecond).coerceIn(250L, 1000L)
+            delay(nextDelay)
+            val updated = StreakEngine.elapsedFromStart(streakStartAt)
+            elapsed = updated
+            if (updated.days != lastReportedDays) {
+                lastReportedDays = updated.days
+                latestOnDayChanged(updated.days)
+            }
+        }
+    }
+
+    val digitSize = when {
+        elapsed.days >= 1000 -> 30.sp
+        elapsed.days >= 100 -> 34.sp
+        else -> 40.sp
+    }
+
+    val digitStyle = remember(digitSize) {
+        TextStyle(
+            fontFamily = PlayfairDisplayFamily,
+            fontSize = digitSize,
+            lineHeight = digitSize * 1.1f,
+            fontWeight = FontWeight.Normal,
+            fontFeatureSettings = "tnum"
+        )
+    }
+    val colonStyle = remember(digitSize) {
+        TextStyle(
+            fontFamily = InterFamily,
+            fontSize = (digitSize.value * 0.62f).sp,
+            fontWeight = FontWeight.Light,
+            color = SlateSubtle.copy(alpha = 0.72f)
+        )
+    }
+    val labelStyle = remember {
+        TextStyle(
+            fontFamily = InterFamily,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Normal,
+            color = SlateMuted
+        )
+    }
+
+    Row(
+        modifier = modifier.testTag("live_streak_timer"),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        TimerSegment(
+            value = elapsed.days.toString(),
+            label = "gün",
+            color = CreamText,
+            digitStyle = digitStyle,
+            labelStyle = labelStyle
+        )
+        Text(
+            text = ":",
+            style = colonStyle,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 6.dp)
+        )
+        TimerSegment(
+            value = String.format(Locale.ROOT, "%02d", elapsed.hours),
+            label = "saat",
+            color = CreamText,
+            digitStyle = digitStyle,
+            labelStyle = labelStyle
+        )
+        Text(
+            text = ":",
+            style = colonStyle,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 6.dp)
+        )
+        TimerSegment(
+            value = String.format(Locale.ROOT, "%02d", elapsed.minutes),
+            label = "dakika",
+            color = CreamText,
+            digitStyle = digitStyle,
+            labelStyle = labelStyle
+        )
+        Text(
+            text = ":",
+            style = colonStyle,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 6.dp)
+        )
+        TimerSegment(
+            value = String.format(Locale.ROOT, "%02d", elapsed.seconds),
+            label = "saniye",
+            color = WarmGold,
+            digitStyle = digitStyle,
+            labelStyle = labelStyle
+        )
+    }
+}
+
+@Composable
+private fun TimerSegment(
+    value: String,
+    label: String,
+    color: Color,
+    digitStyle: TextStyle,
+    labelStyle: TextStyle
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = value,
+            style = digitStyle,
+            color = color,
+            maxLines = 1
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = label,
+            style = labelStyle,
+            maxLines = 1
+        )
     }
 }
 
@@ -356,9 +545,7 @@ private enum class BreathPhase(val label: String, val durationSeconds: Int, val 
 }
 
 /**
- * Isolated leaf composable for the 4-4-4 calming breathing ring matching destek__2__a565ef72.png.
- * Uses hardware-accelerated graphicsLayer scaling and stops cleanly when [isActive] becomes false.
- * Fires [onCycleCompleted] when a full inhale-hold-exhale cycle finishes.
+ * Isolated leaf composable for the 4-4-4 calming breathing ring.
  */
 @Composable
 fun BreathingCircle(

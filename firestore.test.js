@@ -36,6 +36,8 @@ function validUserPayload(db, overrides = {}) {
     urgeTimestamps: [1766500000000],
     urgesOvercomeCount: 1,
     unlockedBadges: { streak_1: "2026-12-22", urge_1: "2026-12-23" },
+    streakStartAt: 1766500000000,
+    favoriteTipIds: [0, 1, 60, 365],
     bedtimeReminderTime: "22:30",
     updatedAt: getServerTimestamp(db),
     ...overrides,
@@ -182,3 +184,29 @@ test("Client clock timestamp, ghost fields, and >500-char relapse note are rejec
     )
   );
 });
+
+test("streakStartAt and favoriteTipIds enforce bounds and types", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const docRef = aliceDb.collection("users").doc(ALICE_UID);
+
+  // Valid update with boundary IDs 0 and 365
+  await assertSucceeds(docRef.set(validUserPayload(aliceDb, { favoriteTipIds: [0, 365], streakStartAt: 1766500000000 })));
+  await assertSucceeds(docRef.update({ favoriteTipIds: [], streakStartAt: null, updatedAt: getServerTimestamp(aliceDb) }));
+
+  // Invalid streakStartAt
+  await assertFails(docRef.set(validUserPayload(aliceDb, { streakStartAt: -1 })));
+  await assertFails(docRef.set(validUserPayload(aliceDb, { streakStartAt: "12345" })));
+
+  // Invalid favoriteTipIds: out-of-range, negative, non-int, oversized list
+  await assertFails(docRef.set(validUserPayload(aliceDb, { favoriteTipIds: [366] })));
+  await assertFails(docRef.set(validUserPayload(aliceDb, { favoriteTipIds: [-1] })));
+  await assertFails(docRef.set(validUserPayload(aliceDb, { favoriteTipIds: ["1"] })));
+  await assertFails(
+    docRef.set(
+      validUserPayload(aliceDb, {
+        favoriteTipIds: Array.from({ length: 367 }, (_, i) => i % 366),
+      })
+    )
+  );
+});
+

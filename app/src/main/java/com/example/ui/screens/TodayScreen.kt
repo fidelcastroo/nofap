@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -33,14 +33,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.domain.BadgesAndPhases
+import com.example.domain.DailyTips
 import com.example.domain.RankSystem
 import com.example.domain.StreakEngine
 import com.example.domain.UserProgress
 import com.example.ui.components.FilizCard
-import com.example.ui.components.GoldPillButton
+import com.example.ui.components.LiveStreakTimerRing
 import com.example.ui.components.OutlinedPillButton
-import com.example.ui.components.RadialTickRing
 import com.example.ui.components.RankBadgePill
 import com.example.ui.theme.CreamText
 import com.example.ui.theme.NavyBorder
@@ -49,42 +48,38 @@ import com.example.ui.theme.PlayfairDisplayFamily
 import com.example.ui.theme.SlateMuted
 import com.example.ui.theme.WarmGold
 import java.time.LocalDate
-import java.time.ZoneId
 
+/**
+ * Redesigned Bugün screen matching temiz-gun-sayaci__1__db541921.png:
+ * - No manual daily completion button and no next-milestone card.
+ * - Live auto-running tabular timer inside the 90-tick radial ring (isolated 1s leaf).
+ * - Single-source-of-truth 365-day rank pill directly below the ring.
+ * - Editable daily intention card + favoritable "Günün bilgisi" card.
+ * - Full-width "Şu an dürtü hissediyorum" button navigating to Destek.
+ */
 @Composable
 fun TodayScreen(
     progress: UserProgress,
+    streakStartAt: Long,
+    elapsedDays: Int,
     today: LocalDate,
     currentHour: Int,
+    isTimerActive: Boolean,
+    scrollState: ScrollState,
+    onElapsedDaysChanged: (Int) -> Unit,
     onEditDayClick: () -> Unit,
     onResetClick: () -> Unit,
     onEditIntentionClick: () -> Unit,
     onOpenBadgesModal: () -> Unit,
-    onCheckInToday: () -> Unit,
+    onToggleFavoriteTip: (Int) -> Unit,
     onUrgeClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val zone = ZoneId.systemDefault()
-    val greeting = StreakEngine.greetingForHour(currentHour)
-    val isRelapsedToday = remember(today, progress.relapseDates, progress.streakResetAt, zone) {
-        StreakEngine.isRelapsedOnDate(today, progress.relapseDates, progress.streakResetAt, zone)
-    }
-    val isCheckedInToday = remember(today, progress.cleanDates, progress.relapseDates, progress.streakResetAt, zone) {
-        StreakEngine.isEffectivelyCleanOnDate(
-            date = today,
-            cleanDates = progress.cleanDates,
-            relapseDates = progress.relapseDates,
-            streakResetAt = progress.streakResetAt,
-            today = today,
-            zoneId = zone
-        )
-    }
-    val rankTitle = remember(progress.currentStreak) {
-        RankSystem.rankTitleForStreak(progress.currentStreak)
-    }
-    val milestone = remember(progress.currentStreak) {
-        BadgesAndPhases.nextStreakMilestone(progress.currentStreak)
-    }
+    val greeting = remember(currentHour) { StreakEngine.greetingForHour(currentHour) }
+    val rankTitle = remember(elapsedDays) { RankSystem.rankTitleForStreak(elapsedDays) }
+    val (tipId, tipText) = remember(elapsedDays) { DailyTips.tipForElapsedDays(elapsedDays) }
+    val favoriteSet = remember(progress.favoriteTipIds) { progress.favoriteTipIds.toSet() }
+    val isTipFavorited = tipId in favoriteSet
     val displayIntention = if (progress.intentionDate == today.toString()) {
         progress.dailyIntention.trim()
     } else {
@@ -94,7 +89,7 @@ fun TodayScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -106,7 +101,7 @@ fun TodayScreen(
         ) {
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Top bar: Greeting left + circular edit button & bordered Sıfırla pill right
+            // Top bar: Greeting left + circular gold pencil & bordered Sıfırla pill right
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -181,19 +176,24 @@ fun TodayScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            RadialTickRing(
-                currentStreak = progress.currentStreak,
+            LiveStreakTimerRing(
+                streakStartAt = streakStartAt,
+                elapsedDays = elapsedDays,
                 goalDays = progress.goalDays,
-                size = 278.dp
+                isTimerActive = isTimerActive,
+                onElapsedDaysChanged = onElapsedDaysChanged
             )
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            RankBadgePill(title = rankTitle)
+            RankBadgePill(
+                title = rankTitle,
+                onClick = onOpenBadgesModal
+            )
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
             // Card 1: Daily Intention
             FilizCard(
@@ -216,57 +216,48 @@ fun TodayScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // Card 2: Next Milestone -> opens Badges & Phases
-            FilizCard(
-                modifier = Modifier.testTag("milestone_card"),
-                onClick = onOpenBadgesModal
-            ) {
-                if (milestone != null) {
-                    val (badge, daysLeft) = milestone
+            // Card 2: Günün bilgisi with favorite heart toggle
+            FilizCard(modifier = Modifier.testTag("daily_tip_card")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Text(
-                        text = "Sıradaki kilometre taşı: ${badge.threshold}. gün",
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                        color = SlateMuted
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "$daysLeft gün kaldı",
-                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
-                        color = CreamText
-                    )
-                } else {
-                    Text(
-                        text = "Tüm seri kilometre taşları tamamlandı",
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                        text = "Günün bilgisi",
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
                         color = WarmGold
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "${progress.currentStreak} gün temiz — yolculuğun sürüyor",
-                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 17.sp),
-                        color = CreamText
-                    )
+                    IconButton(
+                        onClick = { onToggleFavoriteTip(tipId) },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("favorite_tip_button")
+                    ) {
+                        Icon(
+                            painter = painterResource(
+                                id = if (isTipFavorited) R.drawable.ic_heart_filled else R.drawable.ic_tab_support
+                            ),
+                            contentDescription = if (isTipFavorited) "Favorilerden çıkar" else "Favorilere ekle",
+                            tint = WarmGold,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
                 }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = tipText,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 16.sp,
+                        lineHeight = 24.sp
+                    ),
+                    color = CreamText
+                )
             }
 
-            Spacer(modifier = Modifier.height(22.dp))
-
-            val primaryLabel = when {
-                isRelapsedToday -> "Yeni seri yarın başlayacak"
-                isCheckedInToday -> "Bugün tamamlandı"
-                else -> "Bugünü temiz tamamladım"
-            }
-
-            GoldPillButton(
-                text = primaryLabel,
-                onClick = onCheckInToday,
-                enabled = !isCheckedInToday && !isRelapsedToday,
-                testTag = "check_in_today_button"
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
             OutlinedPillButton(
                 text = "Şu an dürtü hissediyorum",
@@ -274,7 +265,7 @@ fun TodayScreen(
                 testTag = "feel_urge_button"
             )
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(20.dp))
         }
     }
 }

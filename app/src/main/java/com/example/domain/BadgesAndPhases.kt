@@ -117,14 +117,6 @@ object BadgesAndPhases {
     }
 
     /**
-     * Returns the next streak milestone (Day 0 -> 1. gün, Day 1..364 -> next, Day 365+ -> null).
-     */
-    fun nextStreakMilestone(currentStreak: Int): Pair<BadgeDefinition, Int>? {
-        val next = STREAK_BADGES.firstOrNull { it.threshold > currentStreak } ?: return null
-        return next to (next.threshold - currentStreak).coerceAtLeast(1)
-    }
-
-    /**
      * Computes newly unlocked badges WITHOUT re-locking previously earned badges on relapse.
      */
     fun evaluateNewBadges(

@@ -17,6 +17,10 @@
           "type": "integer",
           "description": "Optional epoch milliseconds of the most recent reset; cleared when manually setting start day."
         },
+        "streakStartAt": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the current live auto-running streak started."
+        },
         "relapseHistory": {
           "type": "array",
           "description": "List of reset record maps {date, timestamp, note, previousStreak} (max 500; note max 500 chars)."
@@ -52,6 +56,10 @@
         "unlockedBadges": {
           "type": "object",
           "description": "Map of badgeId -> earned local ISO date (YYYY-MM-DD), max 50 entries."
+        },
+        "favoriteTipIds": {
+          "type": "array",
+          "description": "Favorited daily tip IDs (integers 0..365, max 366 entries)."
         },
         "bedtimeReminderTime": {
           "type": "string",

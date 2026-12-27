@@ -9,11 +9,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -22,7 +26,6 @@ import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -68,6 +71,7 @@ import com.example.ui.components.ResetConfirmDialog
 import com.example.ui.components.SetStartDayBottomSheet
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.NotesScreen
+import com.example.ui.screens.NotesSubTab
 import com.example.ui.screens.ProgressScreen
 import com.example.ui.screens.SupportScreen
 import com.example.ui.screens.TodayScreen
@@ -81,6 +85,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
+import java.time.YearMonth
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -167,7 +172,16 @@ private fun AuthenticatedMainShell(
     val progressState by vm.progressState.collectAsStateWithLifecycle()
     val notesState by vm.notesState.collectAsStateWithLifecycle()
 
-    // Lifecycle observer: refresh local date on ON_RESUME & pause breathing circle on ON_STOP
+    // Hoisted per-tab scroll & UI state so switching tabs is instantaneous and keeps position
+    val todayScrollState = rememberScrollState()
+    val progressScrollState = rememberScrollState()
+    val supportScrollState = rememberScrollState()
+    val notesListState = rememberLazyListState()
+    val favoritesListState = rememberLazyListState()
+    var notesSubTab by remember { mutableStateOf(NotesSubTab.NOTES) }
+    var progressDisplayedMonth by remember { mutableStateOf(YearMonth.from(shellState.today)) }
+
+    // Lifecycle observer: sync clock/calendar on ON_RESUME & pause live timers/animations on ON_STOP
     val lifecycleOwner = LocalLifecycleOwner.current
     var isAppResumed by remember { mutableStateOf(true) }
     DisposableEffect(lifecycleOwner) {
@@ -175,7 +189,7 @@ private fun AuthenticatedMainShell(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     isAppResumed = true
-                    vm.refreshLocalClockIfNeeded()
+                    vm.onAppResume()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     isAppResumed = false
@@ -241,19 +255,14 @@ private fun AuthenticatedMainShell(
         }
     }
 
-    // Snackbar handler (including Undo check-in rollback)
+    // Snackbar handler
     LaunchedEffect(shellState.snackbar?.id) {
         val payload = shellState.snackbar ?: return@LaunchedEffect
-        val result = snackbarHostState.showSnackbar(
+        snackbarHostState.showSnackbar(
             message = payload.message,
-            actionLabel = payload.actionLabel,
-            duration = if (payload.isUndoCheckIn) SnackbarDuration.Long else SnackbarDuration.Short
+            duration = SnackbarDuration.Short
         )
-        if (result == SnackbarResult.ActionPerformed && payload.isUndoCheckIn) {
-            vm.undoLastCheckIn()
-        } else {
-            vm.clearSnackbar()
-        }
+        vm.clearSnackbar()
     }
 
     Scaffold(
@@ -311,63 +320,84 @@ private fun AuthenticatedMainShell(
                         vm.peakUrgeWindow(progress)
                     }
 
-                    when (shellState.selectedTab) {
-                        AppTab.TODAY -> TodayScreen(
-                            progress = progress,
-                            today = shellState.today,
-                            currentHour = shellState.currentHour,
-                            onEditDayClick = { showSetStartDaySheet = true },
-                            onResetClick = {
-                                resetIncludesNote = false
-                                showResetDialog = true
-                            },
-                            onEditIntentionClick = { showIntentionDialog = true },
-                            onOpenBadgesModal = { showBadgesModal = true },
-                            onCheckInToday = vm::checkInToday,
-                            onUrgeClick = vm::logUrgeAndOpenSupport
-                        )
+                    Crossfade(
+                        targetState = shellState.selectedTab,
+                        animationSpec = tween(durationMillis = 120),
+                        label = "tab_crossfade"
+                    ) { tab ->
+                        when (tab) {
+                            AppTab.TODAY -> TodayScreen(
+                                progress = progress,
+                                streakStartAt = state.streakStartAt,
+                                elapsedDays = state.elapsedDays,
+                                today = shellState.today,
+                                currentHour = shellState.currentHour,
+                                isTimerActive = isAppResumed && shellState.selectedTab == AppTab.TODAY,
+                                scrollState = todayScrollState,
+                                onElapsedDaysChanged = vm::onDayRollover,
+                                onEditDayClick = { showSetStartDaySheet = true },
+                                onResetClick = {
+                                    resetIncludesNote = false
+                                    showResetDialog = true
+                                },
+                                onEditIntentionClick = { showIntentionDialog = true },
+                                onOpenBadgesModal = { showBadgesModal = true },
+                                onToggleFavoriteTip = vm::toggleFavoriteTip,
+                                onUrgeClick = vm::logUrgeAndOpenSupport
+                            )
 
-                        AppTab.PROGRESS -> ProgressScreen(
-                            progress = progress,
-                            today = shellState.today,
-                            userEmail = userEmail,
-                            peakWindow = peakWindow,
-                            onOpenReminderDialog = { showReminderDialog = true },
-                            onDisableReminder = { vm.updateBedtimeReminder(null) },
-                            onOpenGoalDialog = { showGoalDialog = true },
-                            onOpenRelapseDialog = {
-                                resetIncludesNote = true
-                                showResetDialog = true
-                            },
-                            onOpenBadgesModal = { showBadgesModal = true },
-                            onSignOutClick = {
-                                scope.launch {
-                                    ReminderScheduler.cancelReminder(appContext)
-                                    signOutUser(credentialManager)
-                                }
-                            },
-                            onOpenDeleteAccountDialog = { showDeleteAccountDialog = true }
-                        )
+                            AppTab.PROGRESS -> ProgressScreen(
+                                progress = progress,
+                                today = shellState.today,
+                                userEmail = userEmail,
+                                peakWindow = peakWindow,
+                                displayedMonth = progressDisplayedMonth,
+                                onDisplayedMonthChange = { progressDisplayedMonth = it },
+                                onOpenReminderDialog = { showReminderDialog = true },
+                                onDisableReminder = { vm.updateBedtimeReminder(null) },
+                                onOpenGoalDialog = { showGoalDialog = true },
+                                onOpenRelapseDialog = {
+                                    resetIncludesNote = true
+                                    showResetDialog = true
+                                },
+                                onOpenBadgesModal = { showBadgesModal = true },
+                                onSignOutClick = {
+                                    scope.launch {
+                                        ReminderScheduler.cancelReminder(appContext)
+                                        signOutUser(credentialManager)
+                                    }
+                                },
+                                onOpenDeleteAccountDialog = { showDeleteAccountDialog = true },
+                                scrollState = progressScrollState
+                            )
 
-                        AppTab.NOTES -> NotesScreen(
-                            notesState = notesState,
-                            onAddNoteClick = {
-                                editingNote = null
-                                showNoteEditor = true
-                            },
-                            onNoteClick = { note ->
-                                editingNote = note
-                                showNoteEditor = true
-                            }
-                        )
+                            AppTab.NOTES -> NotesScreen(
+                                notesState = notesState,
+                                favoriteTipIds = progress.favoriteTipIds,
+                                selectedSubTab = notesSubTab,
+                                onSelectSubTab = { notesSubTab = it },
+                                onToggleFavoriteTip = vm::toggleFavoriteTip,
+                                onAddNoteClick = {
+                                    editingNote = null
+                                    showNoteEditor = true
+                                },
+                                onNoteClick = { note ->
+                                    editingNote = note
+                                    showNoteEditor = true
+                                },
+                                notesListState = notesListState,
+                                favoritesListState = favoritesListState
+                            )
 
-                        AppTab.SUPPORT -> SupportScreen(
-                            isBreathingActive = isAppResumed && shellState.selectedTab == AppTab.SUPPORT,
-                            breathingAutoStartToken = shellState.breathingAutoStartToken,
-                            onBreathingCycleCompleted = vm::onBreathingCycleCompleted,
-                            onOpenDeleteAccountDialog = { showDeleteAccountDialog = true },
-                            onShowMessage = vm::showMessage
-                        )
+                            AppTab.SUPPORT -> SupportScreen(
+                                isBreathingActive = isAppResumed && shellState.selectedTab == AppTab.SUPPORT,
+                                breathingAutoStartToken = shellState.breathingAutoStartToken,
+                                onBreathingCycleCompleted = vm::onBreathingCycleCompleted,
+                                onOpenDeleteAccountDialog = { showDeleteAccountDialog = true },
+                                onShowMessage = vm::showMessage,
+                                scrollState = supportScrollState
+                            )
+                        }
                     }
 
                     if (shellState.isBusyAction) {
@@ -383,7 +413,7 @@ private fun AuthenticatedMainShell(
 
                     if (showSetStartDaySheet) {
                         SetStartDayBottomSheet(
-                            initialDays = progress.currentStreak,
+                            initialDays = state.elapsedDays,
                             today = shellState.today,
                             onConfirmDays = vm::setManualStartDay,
                             onDismiss = { showSetStartDaySheet = false }
@@ -392,7 +422,7 @@ private fun AuthenticatedMainShell(
 
                     if (showResetDialog) {
                         ResetConfirmDialog(
-                            currentStreak = progress.currentStreak,
+                            currentStreak = state.elapsedDays,
                             includeOptionalNote = resetIncludesNote,
                             onConfirm = { note -> vm.resetStreakToday(note) },
                             onDismiss = { showResetDialog = false }

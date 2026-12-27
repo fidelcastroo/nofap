@@ -64,6 +64,7 @@ service cloud.firestore {
           'cleanDates',
           'relapseDates',
           'streakResetAt',
+          'streakStartAt',
           'relapseHistory',
           'currentStreak',
           'longestStreak',
@@ -73,6 +74,7 @@ service cloud.firestore {
           'urgeTimestamps',
           'urgesOvercomeCount',
           'unlockedBadges',
+          'favoriteTipIds',
           'trustedContactName',
           'trustedContactPhone',
           'bedtimeReminderTime',
@@ -85,6 +87,7 @@ service cloud.firestore {
         data.relapseDates.size() <= 2000 &&
         (data.relapseDates.size() == 0 || data.relapseDates[0] is string) &&
         (!('streakResetAt' in data) || data.streakResetAt == null || (data.streakResetAt is int && data.streakResetAt >= 0)) &&
+        (!('streakStartAt' in data) || data.streakStartAt == null || (data.streakStartAt is int && data.streakStartAt >= 0)) &&
         data.relapseHistory is list &&
         data.relapseHistory.size() <= 500 &&
         (data.relapseHistory.size() == 0 || (
@@ -101,6 +104,18 @@ service cloud.firestore {
         (data.urgeTimestamps.size() == 0 || data.urgeTimestamps[0] is int) &&
         data.urgesOvercomeCount is int && data.urgesOvercomeCount >= 0 && data.urgesOvercomeCount <= 100000 &&
         data.unlockedBadges is map && data.unlockedBadges.size() <= 50 &&
+        (!('favoriteTipIds' in data) || (
+          data.favoriteTipIds is list &&
+          data.favoriteTipIds.size() <= 366 &&
+          (data.favoriteTipIds.size() == 0 || (
+            data.favoriteTipIds[0] is int &&
+            data.favoriteTipIds[0] >= 0 &&
+            data.favoriteTipIds[0] <= 365 &&
+            data.favoriteTipIds[data.favoriteTipIds.size() - 1] is int &&
+            data.favoriteTipIds[data.favoriteTipIds.size() - 1] >= 0 &&
+            data.favoriteTipIds[data.favoriteTipIds.size() - 1] <= 365
+          ))
+        )) &&
         (!('trustedContactName' in data) || data.trustedContactName == null || (data.trustedContactName is string && data.trustedContactName.size() <= 100)) &&
         (!('trustedContactPhone' in data) || data.trustedContactPhone == null || (data.trustedContactPhone is string && data.trustedContactPhone.size() <= 40)) &&
         (!('bedtimeReminderTime' in data) || data.bedtimeReminderTime == null || (

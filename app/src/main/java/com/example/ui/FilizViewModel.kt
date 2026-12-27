@@ -17,7 +17,6 @@ import com.example.domain.NoteItem
 import com.example.domain.PeakHourAnalyzer
 import com.example.domain.PeakUrgeWindow
 import com.example.domain.StreakEngine
-import com.example.domain.UndoCheckInSnapshot
 import com.example.domain.UserProgress
 import com.example.reminders.ReminderScheduler
 import com.google.firebase.Firebase
@@ -31,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -49,7 +49,11 @@ enum class AppTab(val label: String) {
 
 sealed interface ProgressUiState {
     data object Loading : ProgressUiState
-    data class Success(val progress: UserProgress) : ProgressUiState
+    data class Success(
+        val progress: UserProgress,
+        val streakStartAt: Long,
+        val elapsedDays: Int
+    ) : ProgressUiState
     data class Error(val message: String) : ProgressUiState
 }
 
@@ -61,17 +65,15 @@ sealed interface NotesUiState {
 
 data class SnackbarPayload(
     val id: Long = System.currentTimeMillis(),
-    val message: String,
-    val actionLabel: String? = null,
-    val isUndoCheckIn: Boolean = false
+    val message: String
 )
 
 data class ShellUiState(
     val selectedTab: AppTab = AppTab.TODAY,
     val today: LocalDate = StreakEngine.today(),
     val currentHour: Int = LocalTime.now(ZoneId.systemDefault()).hour,
+    val syncTriggerMs: Long = 0L,
     val breathingAutoStartToken: Long = 0L,
-    val undoSnapshot: UndoCheckInSnapshot? = null,
     val snackbar: SnackbarPayload? = null,
     val newlyUnlockedBadges: List<BadgeDefinition> = emptyList(),
     val isBusyAction: Boolean = false
@@ -86,33 +88,49 @@ class FilizViewModel(
     private val _shellState = MutableStateFlow(ShellUiState())
     val shellState: StateFlow<ShellUiState> = _shellState.asStateFlow()
 
+    private val _optimisticFavorites = MutableStateFlow<List<Int>?>(null)
+    private val _userDocReady = MutableStateFlow(false)
+
     private var lastBreathingCycleMs: Long = 0L
+    private var lastSyncedKey: String? = null
+    private val lastFavoriteTapMs = mutableMapOf<Int, Long>()
 
     val progressState: StateFlow<ProgressUiState> = combine(
         repository.observeProgress(userId),
-        _shellState.map { it.today }
-    ) { raw, today ->
+        _shellState.map { it.today to it.syncTriggerMs }.distinctUntilChanged(),
+        _optimisticFavorites,
+        _userDocReady
+    ) { raw, (today, _), optimisticFavs, docReady ->
         val zone = ZoneId.systemDefault()
-        val computedCurrent = StreakEngine.calculateCurrentStreak(
-            cleanDates = raw.cleanDates,
-            relapseDates = raw.relapseDates,
-            streakResetAt = raw.streakResetAt,
+        val nowMs = System.currentTimeMillis()
+        val syncResult = StreakEngine.syncAutoCleanDates(
+            progress = raw,
             today = today,
-            zoneId = zone
+            zoneId = zone,
+            nowMs = nowMs
         )
-        val computedLongest = StreakEngine.calculateLongestStreak(
-            cleanDates = raw.cleanDates,
-            relapseDates = raw.relapseDates,
-            existingLongest = raw.longestStreak,
-            streakResetAt = raw.streakResetAt,
-            today = today,
-            zoneId = zone
-        )
+        val synced = syncResult.progress
+        val startAt = synced.streakStartAt ?: nowMs
+        val elapsedDays = StreakEngine.elapsedFromStart(startAt, nowMs).days
+
+        if (docReady && syncResult.needsPersist) {
+            val syncKey = "$startAt|${synced.currentStreak}|${synced.cleanDates.size}|${synced.longestStreak}|${synced.unlockedBadges.size}"
+            if (syncKey != lastSyncedKey) {
+                lastSyncedKey = syncKey
+                persistAutoSync(synced, syncResult.newlyUnlockedBadges)
+            }
+        }
+
+        val displayed = if (optimisticFavs != null) {
+            synced.copy(favoriteTipIds = optimisticFavs)
+        } else {
+            synced
+        }
+
         ProgressUiState.Success(
-            raw.copy(
-                currentStreak = computedCurrent,
-                longestStreak = computedLongest
-            )
+            progress = displayed,
+            streakStartAt = startAt,
+            elapsedDays = elapsedDays
         ) as ProgressUiState
     }
         .catch { error ->
@@ -158,6 +176,19 @@ class FilizViewModel(
     init {
         viewModelScope.launch {
             repository.ensureUserDocument(userId)
+            _userDocReady.value = true
+        }
+    }
+
+    private fun persistAutoSync(
+        synced: UserProgress,
+        newlyUnlockedBadges: List<BadgeDefinition>
+    ) {
+        viewModelScope.launch {
+            val result = repository.saveProgress(synced)
+            if (result.isSuccess && newlyUnlockedBadges.isNotEmpty()) {
+                _shellState.update { it.copy(newlyUnlockedBadges = newlyUnlockedBadges) }
+            }
         }
     }
 
@@ -165,13 +196,26 @@ class FilizViewModel(
         _shellState.update { it.copy(selectedTab = tab) }
     }
 
-    fun refreshLocalClockIfNeeded() {
+    fun onAppResume() {
+        refreshLocalClockIfNeeded(forceSyncCheck = true)
+    }
+
+    fun onDayRollover(newElapsedDays: Int) {
+        refreshLocalClockIfNeeded(forceSyncCheck = true)
+    }
+
+    fun refreshLocalClockIfNeeded(forceSyncCheck: Boolean = false) {
         val zone = ZoneId.systemDefault()
         val nowDate = LocalDate.now(zone)
         val nowHour = LocalTime.now(zone).hour
+        val nowMs = System.currentTimeMillis()
         _shellState.update { state ->
-            if (state.today != nowDate || state.currentHour != nowHour) {
-                state.copy(today = nowDate, currentHour = nowHour)
+            if (forceSyncCheck || state.today != nowDate || state.currentHour != nowHour) {
+                state.copy(
+                    today = nowDate,
+                    currentHour = nowHour,
+                    syncTriggerMs = if (forceSyncCheck || state.today != nowDate) nowMs else state.syncTriggerMs
+                )
             } else {
                 state
             }
@@ -182,116 +226,34 @@ class FilizViewModel(
         return (progressState.value as? ProgressUiState.Success)?.progress ?: UserProgress()
     }
 
-    fun checkInToday() {
+    fun toggleFavoriteTip(tipId: Int) {
+        val safeId = tipId.coerceIn(0, UserProgress.MAX_TIP_ID)
+        val nowMs = System.currentTimeMillis()
+        val prevTap = lastFavoriteTapMs[safeId] ?: 0L
+        if (nowMs - prevTap < 350L) return
+        lastFavoriteTapMs[safeId] = nowMs
+
         val current = currentProgressOrDefault()
-        val today = _shellState.value.today
-        val zone = ZoneId.systemDefault()
-
-        if (StreakEngine.isRelapsedOnDate(today, current.relapseDates, current.streakResetAt, zone)) {
-            showMessage("Bugün için sıfırlama kaydı bulunuyor. Yeni seri yarın başlayacak.")
-            return
-        }
-        if (today.toString() in current.cleanDates) {
-            showMessage("Bugün zaten temiz olarak kaydedildi.")
-            return
-        }
-
-        val updatedCleanDates = (current.cleanDates + today.toString()).distinct().sorted()
-        val newCurrentStreak = StreakEngine.calculateCurrentStreak(
-            cleanDates = updatedCleanDates,
-            relapseDates = current.relapseDates,
-            streakResetAt = current.streakResetAt,
-            today = today,
-            zoneId = zone
-        )
-        val newLongestStreak = maxOf(
-            current.longestStreak,
-            StreakEngine.calculateLongestStreak(
-                cleanDates = updatedCleanDates,
-                relapseDates = current.relapseDates,
-                existingLongest = current.longestStreak,
-                streakResetAt = current.streakResetAt,
-                today = today,
-                zoneId = zone
-            )
-        )
-
-        val (updatedBadges, newlyUnlocked) = BadgesAndPhases.evaluateNewBadges(
-            currentStreak = newCurrentStreak,
-            urgesOvercomeCount = current.urgesOvercomeCount,
-            existingUnlocked = current.unlockedBadges,
-            todayIso = today.toString()
-        )
-
-        val snapshot = UndoCheckInSnapshot(
-            addedDate = today.toString(),
-            previousLongestStreak = current.longestStreak,
-            previousCurrentStreak = current.currentStreak,
-            newlyUnlockedBadgeIds = newlyUnlocked.map { it.id }.toSet()
-        )
-
-        val nextProgress = current.copy(
-            cleanDates = updatedCleanDates,
-            currentStreak = newCurrentStreak,
-            longestStreak = newLongestStreak,
-            unlockedBadges = updatedBadges
-        )
+        val updatedList = StreakEngine.toggleFavoriteTip(current, safeId).favoriteTipIds
+        val wasAdded = safeId in updatedList
+        _optimisticFavorites.value = updatedList
 
         viewModelScope.launch {
-            val result = repository.saveProgress(nextProgress)
+            val result = repository.updateFavoriteTips(updatedList)
             if (result.isSuccess) {
-                _shellState.update {
-                    it.copy(
-                        undoSnapshot = snapshot,
-                        newlyUnlockedBadges = newlyUnlocked,
-                        snackbar = SnackbarPayload(
-                            message = "Bugün temiz olarak kaydedildi.",
-                            actionLabel = "Geri al",
-                            isUndoCheckIn = true
-                        )
+                _optimisticFavorites.value = null
+            } else {
+                // Fallback to saveProgress if the user doc didn't exist yet
+                val fallback = repository.saveProgress(current.copy(favoriteTipIds = updatedList))
+                if (fallback.isSuccess) {
+                    _optimisticFavorites.value = null
+                } else {
+                    _optimisticFavorites.value = null
+                    showMessage(
+                        if (wasAdded) "Favorilere eklenemedi. Lütfen tekrar dene."
+                        else "Favorilerden çıkarılamadı. Lütfen tekrar dene."
                     )
                 }
-            } else {
-                showMessage("Kayıt kaydedilemedi. Lütfen tekrar dene.")
-            }
-        }
-    }
-
-    fun undoLastCheckIn() {
-        val snapshot = _shellState.value.undoSnapshot ?: return
-        val current = currentProgressOrDefault()
-        val today = _shellState.value.today
-        val zone = ZoneId.systemDefault()
-
-        val revertedDates = current.cleanDates.filterNot { it == snapshot.addedDate }
-        val revertedStreak = StreakEngine.calculateCurrentStreak(
-            cleanDates = revertedDates,
-            relapseDates = current.relapseDates,
-            streakResetAt = current.streakResetAt,
-            today = today,
-            zoneId = zone
-        )
-        val revertedBadges = current.unlockedBadges.filterKeys { it !in snapshot.newlyUnlockedBadgeIds }
-
-        val reverted = current.copy(
-            cleanDates = revertedDates,
-            currentStreak = revertedStreak,
-            longestStreak = snapshot.previousLongestStreak,
-            unlockedBadges = revertedBadges
-        )
-
-        viewModelScope.launch {
-            val result = repository.saveProgress(reverted)
-            if (result.isSuccess) {
-                _shellState.update {
-                    it.copy(
-                        undoSnapshot = null,
-                        newlyUnlockedBadges = emptyList(),
-                        snackbar = SnackbarPayload(message = "Bugünkü kayıt geri alındı.")
-                    )
-                }
-            } else {
-                showMessage("Geri alma tamamlanamadı. Lütfen tekrar dene.")
             }
         }
     }
@@ -299,25 +261,21 @@ class FilizViewModel(
     fun resetStreakToday(note: String = "") {
         val current = currentProgressOrDefault()
         val today = _shellState.value.today
+        val nowMs = System.currentTimeMillis()
         val next = StreakEngine.applyReset(
             progress = current,
             note = note,
             today = today,
-            nowMs = System.currentTimeMillis()
+            nowMs = nowMs
         )
+        lastSyncedKey = "${next.streakStartAt}|0|${next.cleanDates.size}|${next.longestStreak}|${next.unlockedBadges.size}"
 
         viewModelScope.launch {
             val result = repository.saveProgress(next)
             if (result.isSuccess) {
-                _shellState.update {
-                    it.copy(
-                        undoSnapshot = null,
-                        snackbar = SnackbarPayload(
-                            message = "Seri sıfırlandı. Geçmişin ve rozetlerin korundu."
-                        )
-                    )
-                }
+                showMessage("Seri sıfırlandı. Geçmişin ve rozetlerin korundu.")
             } else {
+                lastSyncedKey = null
                 showMessage("Sıfırlama kaydedilemedi. Lütfen tekrar dene.")
             }
         }
@@ -327,20 +285,23 @@ class FilizViewModel(
         val current = currentProgressOrDefault()
         val today = _shellState.value.today
         val zone = ZoneId.systemDefault()
+        val nowMs = System.currentTimeMillis()
         val resultData = StreakEngine.applyManualStartDay(
             progress = current,
             selectedDays = selectedDays,
             today = today,
-            zoneId = zone
+            zoneId = zone,
+            nowMs = nowMs
         )
+        val p = resultData.progress
+        lastSyncedKey = "${p.streakStartAt}|${p.currentStreak}|${p.cleanDates.size}|${p.longestStreak}|${p.unlockedBadges.size}"
 
         viewModelScope.launch {
-            val result = repository.saveProgress(resultData.progress)
+            val result = repository.saveProgress(p)
             if (result.isSuccess) {
                 val safeDays = selectedDays.coerceIn(0, UserProgress.MAX_MANUAL_DAYS)
                 _shellState.update {
                     it.copy(
-                        undoSnapshot = null,
                         newlyUnlockedBadges = resultData.newlyUnlockedBadges,
                         snackbar = SnackbarPayload(
                             message = "Sayaç $safeDays. günden başlatıldı."
@@ -348,6 +309,7 @@ class FilizViewModel(
                     )
                 }
             } else {
+                lastSyncedKey = null
                 showMessage("Başlangıç günü kaydedilemedi. Lütfen tekrar dene.")
             }
         }

@@ -64,6 +64,7 @@ data class UserProgress(
     val cleanDates: List<String> = emptyList(),
     val relapseDates: List<String> = emptyList(),
     val streakResetAt: Long? = null,
+    val streakStartAt: Long? = null,
     val relapseHistory: List<RelapseEntry> = emptyList(),
     val currentStreak: Int = 0,
     val longestStreak: Int = 0,
@@ -73,14 +74,23 @@ data class UserProgress(
     val urgeTimestamps: List<Long> = emptyList(),
     val urgesOvercomeCount: Int = 0,
     val unlockedBadges: Map<String, String> = emptyMap(),
+    val favoriteTipIds: List<Int> = emptyList(),
     val bedtimeReminderTime: String? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun toFirestorePayload(): Map<String, Any?> {
+        val safeFavorites = favoriteTipIds
+            .asSequence()
+            .filter { it in 0..MAX_TIP_ID }
+            .distinct()
+            .sorted()
+            .take(MAX_FAVORITE_TIPS)
+            .toList()
         return linkedMapOf(
             "cleanDates" to cleanDates.distinct().sorted().takeLast(MAX_CLEAN_DATES),
             "relapseDates" to relapseDates.distinct().sorted().takeLast(MAX_RELAPSE_DATES),
             "streakResetAt" to streakResetAt?.takeIf { it >= 0L },
+            "streakStartAt" to streakStartAt?.takeIf { it >= 0L },
             "relapseHistory" to relapseHistory.takeLast(MAX_RELAPSE_HISTORY).map { it.toMap() },
             "currentStreak" to currentStreak.coerceIn(0, 50000),
             "longestStreak" to longestStreak.coerceIn(0, 50000),
@@ -90,6 +100,7 @@ data class UserProgress(
             "urgeTimestamps" to urgeTimestamps.takeLast(MAX_URGE_TIMESTAMPS),
             "urgesOvercomeCount" to urgesOvercomeCount.coerceIn(0, 100000),
             "unlockedBadges" to unlockedBadges.entries.take(MAX_BADGES).associate { it.key to it.value },
+            "favoriteTipIds" to safeFavorites,
             "bedtimeReminderTime" to bedtimeReminderTime,
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -98,6 +109,8 @@ data class UserProgress(
     companion object {
         const val DEFAULT_GOAL_DAYS = 90
         const val MAX_MANUAL_DAYS = 3650
+        const val MAX_TIP_ID = 365
+        const val MAX_FAVORITE_TIPS = 366
         const val MAX_CLEAN_DATES = 5000
         const val MAX_RELAPSE_DATES = 2000
         const val MAX_RELAPSE_HISTORY = 500
@@ -107,10 +120,3 @@ data class UserProgress(
         const val MAX_RELAPSE_NOTE_LENGTH = 500
     }
 }
-
-data class UndoCheckInSnapshot(
-    val addedDate: String,
-    val previousLongestStreak: Int,
-    val previousCurrentStreak: Int,
-    val newlyUnlockedBadgeIds: Set<String>
-)

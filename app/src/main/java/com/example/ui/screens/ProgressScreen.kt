@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,10 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,6 +68,8 @@ fun ProgressScreen(
     today: LocalDate,
     userEmail: String?,
     peakWindow: PeakUrgeWindow?,
+    displayedMonth: YearMonth,
+    onDisplayedMonthChange: (YearMonth) -> Unit,
     onOpenReminderDialog: () -> Unit,
     onDisableReminder: () -> Unit,
     onOpenGoalDialog: () -> Unit,
@@ -77,10 +77,10 @@ fun ProgressScreen(
     onOpenBadgesModal: () -> Unit,
     onSignOutClick: () -> Unit,
     onOpenDeleteAccountDialog: () -> Unit,
+    scrollState: ScrollState = rememberScrollState(),
     modifier: Modifier = Modifier
 ) {
-    val zone = ZoneId.systemDefault()
-    var displayedMonth by remember { mutableStateOf(YearMonth.from(today)) }
+    val zone = remember { ZoneId.systemDefault() }
     val currentPhase = remember(progress.currentStreak) {
         BadgesAndPhases.currentPhase(progress.currentStreak)
     }
@@ -101,7 +101,7 @@ fun ProgressScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -144,7 +144,7 @@ fun ProgressScreen(
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
-                            onClick = { displayedMonth = displayedMonth.minusMonths(1) },
+                            onClick = { onDisplayedMonthChange(displayedMonth.minusMonths(1)) },
                             modifier = Modifier.testTag("prev_month_button")
                         ) {
                             Icon(
@@ -155,7 +155,7 @@ fun ProgressScreen(
                             )
                         }
                         IconButton(
-                            onClick = { displayedMonth = displayedMonth.plusMonths(1) },
+                            onClick = { onDisplayedMonthChange(displayedMonth.plusMonths(1)) },
                             modifier = Modifier.testTag("next_month_button")
                         ) {
                             Icon(
@@ -472,6 +472,19 @@ private fun MondayStartCalendarGrid(
         }.chunked(7)
     }
 
+    val effectiveRelapseSet = remember(progress.relapseDates, progress.streakResetAt, zoneId) {
+        buildSet {
+            addAll(progress.relapseDates)
+            val resetAt = progress.streakResetAt
+            if (resetAt != null && resetAt > 0L) {
+                add(StreakEngine.localDateFromEpochMillis(resetAt, zoneId).toString())
+            }
+        }
+    }
+    val cleanDateSet = remember(progress.cleanDates) {
+        progress.cleanDates.toSet()
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         cells.forEach { week ->
             Row(
@@ -487,18 +500,10 @@ private fun MondayStartCalendarGrid(
                         )
                     } else {
                         val date = yearMonth.atDay(dayNumber)
+                        val dateIso = date.toString()
                         val isToday = date == today
-                        val isRelapsed = StreakEngine.isRelapsedOnDate(
-                            date, progress.relapseDates, progress.streakResetAt, zoneId
-                        )
-                        val isClean = StreakEngine.isEffectivelyCleanOnDate(
-                            date = date,
-                            cleanDates = progress.cleanDates,
-                            relapseDates = progress.relapseDates,
-                            streakResetAt = progress.streakResetAt,
-                            today = today,
-                            zoneId = zoneId
-                        )
+                        val isRelapsed = dateIso in effectiveRelapseSet
+                        val isClean = !date.isAfter(today) && !isRelapsed && dateIso in cleanDateSet
 
                         val shape = RoundedCornerShape(10.dp)
                         val boxModifier = Modifier
